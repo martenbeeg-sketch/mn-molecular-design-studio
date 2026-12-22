@@ -63,7 +63,10 @@ export default function({data, parentElement, setTriggerValue}) {
   const root = parentElement.querySelector(".browser");
   const items = data.items;
   const pageSize = 12;
-  const restore = data.restore;
+  // Keep the search in tab memory even if a sidebar action unmounts the catalog.
+  const prior = window.studioToolView;
+  const restore = Object.keys(data.restore).length ? data.restore
+    : prior?.scope === data.viewKey ? prior.view : {};
   let family = restore.family || "", limit = Math.max(pageSize, restore.limit || 0);
   const selected = Object.fromEntries(Object.keys(facets).map(key => [key, new Set(restore.filters?.[key])]));
   const indexed = items.map(item => ({
@@ -233,6 +236,8 @@ export default function({data, parentElement, setTriggerValue}) {
   }
   function refresh(resetLimit=true) {
     if (resetLimit) limit = pageSize;
+    const {query: text, family: task, limit: size, ...filters} = view();
+    window.studioToolView = {scope: data.viewKey, view: {query: text, family: task, limit: size, filters}};
     const terms = words(query.value);
     const searched = indexed.filter(({text}) => terms.every(t => text.includes(t)));
     const matchesFilters = ({item}) =>

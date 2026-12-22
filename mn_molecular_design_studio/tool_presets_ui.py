@@ -165,7 +165,7 @@ def _select_level(actor, key, assignment, *, level_column=None, inline=False):
         "View", levels.VIEWS, format_func=levels.view_name, key=widget, persist_state="session",
         on_change=_remember, args=(preference, widget),
         label_visibility="collapsed" if inline else "visible", width=132 if inline else "stretch",
-        help="Compact guides you through the main choices. Full shows more tools and controls within your assigned presets.",
+        help="Compact shows the main choices. Full adds advanced controls and tools within your assigned presets.",
     )
     if st.session_state.pop("level-save-failed", False):
         st.warning("Your view changed in this session. Studio could not save it for your next visit.")
@@ -182,8 +182,23 @@ def workspace_view(actor):
 
 def current_preset(actor):
     """Resolve the same menu outside Tools, without rendering a second selector."""
-    doc, _, _ = _preset_context(actor)
-    return levels.view(doc, st.session_state[_KEY], current_level(), actor, _inventory())
+    doc, assignment, _ = _preset_context(actor)
+    key = st.session_state[_KEY]
+    preference = levels.preference_key(actor, key, assignment)
+    level = st.session_state.get("studio-tool-level-" + preference)
+    if level not in levels.VIEWS:
+        default = assignment["overrides"].get(key, assignment["level"])
+        level = levels.starting_view(levels.load_level(preference, default))
+    return levels.view(doc, key, level, actor, _inventory())
+
+
+def visible_workflows(actor, *, preset=None):
+    """Apply the same tile choices to new actions outside the Tools page."""
+    tiles, _ = tile_rows(current_preset(actor) if preset is None else preset)
+    visible = {workflow for tile in tiles for workflow in tile.get("workflow_ids", [])}
+    if any(tile.get("optimized_engine") == "boltz2" for tile in tiles):
+        visible.add("boltz2")
+    return visible
 
 
 def selector(*, level_column=None):
@@ -456,23 +471,10 @@ def category_settings(actor):
             st.rerun()
 
 
-def result_guide(status, failure=None, *, remote=False):
-    """Keep diagnostics available without pushing the saved outputs off screen."""
-    state = str(status or "").casefold()
-    if failure or state in {"failed", "error", "interrupted", "aborted", "lost", "timed_out"}:
-        hint = "Review the recorded error and saved files." if remote else "Open Logs for the recorded output."
-        st.error(f"This run reported a problem. {hint}")
-        if failure:
-            with st.expander("Technical details"):
-                st.code(str(failure), language="text", wrap_lines=True)
-    elif state in {"cancelled", "canceled", "partial", "mixed"}:
-        st.warning("Some outputs may be incomplete. Check which items finished before using these results.")
-    elif state in {"running", "preparing", "starting", "staging"}:
-        st.caption("Work is in progress. Refresh to see the latest saved outputs.")
-    elif state in {"queued", "pending", "waiting", "waiting_for_workstation"}:
-        st.caption("Waiting for resources. You can leave this page and return from My results.")
-    elif state in {"completed", "succeeded"} and current_level() == levels.BASIC:
-        st.caption("Review the saved results and any warnings before drawing conclusions.")
+def result_guide(status, failure=None, **context):
+    from .calculation_ui import guide
+
+    guide(status, failure, compact=current_level() == levels.BASIC, **context)
 
 
 def _student_checklist(options, private, selection, prefix):

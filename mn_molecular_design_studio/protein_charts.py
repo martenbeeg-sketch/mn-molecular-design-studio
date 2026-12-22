@@ -227,14 +227,14 @@ class ProteinChart:
                                          help="Open just these models in 3D without changing your table checks.")
             self.check = st.button(f"Check {count:,} row{'s' if count != 1 else ''}", key="protein-check-" + key,
                                    help="Add these matches to existing table checks across all pages.")
-            self.save = st.button("Save selection", type="primary", key="protein-save-" + key,
+            self.save = st.button("Save as dataset", type="primary", key="protein-save-" + key,
                                   disabled=read_only_workspace(),
                                   help="Save just the matching rows, independent of other table checks.")
             if marked:
                 st.button("Clear plot selection", key="protein-clear-" + key, on_click=_reset, args=(key + "-revision",))
 
 
-@st.dialog("Save chart selection")
+@st.dialog("Save chart results as a dataset")
 def save_chart_selection(database, user, projects, entries, cache, index, filters):
     from .database_ui import result_project_reference
     from .datasets import create_dataset, result_provenance
@@ -252,9 +252,9 @@ def save_chart_selection(database, user, projects, entries, cache, index, filter
         st.caption(selection_summary(sources, files))
         if len(entries) != len(sources):
             st.caption("Repeated molecules are saved once with all selected models.")
-        name = st.text_input("Selection name", key="chart-selection-name")
+        name = st.text_input("Dataset name", key="chart-selection-name")
         project = result_project_reference(database, user, projects, sources, provenance, "chart-selection-project")
-        if st.button("Save to my selections", type="primary", disabled=not name.strip(), key="chart-selection-confirm"):
+        if st.button("Save dataset", type="primary", disabled=not name.strip(), key="chart-selection-confirm"):
             create_dataset(database, user, name.strip(), molecule_ids=list(sources), from_results=True,
                            source_groups=sources, source_structures=files, project_ids=[project] if project else [],
                            **provenance)

@@ -14,6 +14,8 @@ from urllib.parse import urlencode
 
 import streamlit as st
 
+from mn_molecular_design_studio import workspace_controls as controls_ui
+
 import streamlit.components.v1 as components
 
 from mn_molecular_design_studio.pipeline_graph import (
@@ -1757,13 +1759,21 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
         if next_section := st.session_state.pop(prefix + "-library-next-section", None):
             st.session_state[section_key] = next_section
         st.session_state.setdefault(section_key, "Saved pipelines")
-        title, create = st.columns([3, 1], vertical_alignment="bottom")
-        title.title("Pipeline library")
-        if create.button("New pipeline", type="primary", icon=":material/add:", width="stretch", key=prefix + "-new"):
-            start_new_pipeline(prefix)
-            st.rerun()
+        with controls_ui.header("pipelines-header"):
+            controls_ui.title(st, "Pipelines")
+            if controls_ui.primary("New pipeline", prefix + "-new", "add"):
+                start_new_pipeline(prefix)
+                st.rerun()
+        sections = ["Saved pipelines", "Templates", "Runs"]
+        if pipeline_level(preset) != BASIC:
+            sections.append("Row cleanup")
+            if not preset:
+                sections.append("Capabilities")
+        sections.append("Trash")
+        if st.session_state[section_key] not in sections:
+            st.session_state[section_key] = "Saved pipelines"
         section = st.segmented_control(
-            "Pipeline library view", ["Saved pipelines", "Templates", "Runs", "Row cleanup", "Capabilities", "Trash"],
+            "Pipeline library view", sections, required=True, wrap=True,
             selection_mode="single", label_visibility="collapsed", key=section_key,
         ) or "Saved pipelines"
         if notice := st.session_state.pop(prefix + "-library-notice", None):
@@ -1775,9 +1785,6 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
                 _edit_copy(prefix, updated)
             return
         if section == "Capabilities":
-            if preset:
-                st.info("The full capability matrix is available in the unrestricted administrator view. Use New pipeline to browse your available nodes.")
-                return
             from mn_molecular_design_studio.design_capabilities_ui import render_capabilities
 
             render_capabilities(prefix + "-design-capabilities",
@@ -1802,8 +1809,8 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
             return
         if section == "Templates":
             shared = list_shared_pipeline_templates()
-            query = st.text_input("Find a template", placeholder="Name, identifier or description",
-                                  key=prefix + "-template-search").casefold().strip()
+            query = controls_ui.search("Find a template", "Name, identifier or description",
+                                       prefix + "-template-search").casefold()
             shared = [item for item in shared if all(term in " ".join(
                 str(item.get(field) or "") for field in ("name", "id", "description")
             ).casefold() for term in query.split())]
@@ -1858,8 +1865,8 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
                 st.rerun()
         if definitions:
             names = Counter(row["graph"]["name"].casefold() for row in definitions)
-            query = st.text_input("Search saved pipelines", placeholder="Pipeline name, ID, tool or step name",
-                                  key=prefix + "-library-search").strip().casefold()
+            query = controls_ui.search("Search saved pipelines", "Pipeline name, ID, tool or step name",
+                                       prefix + "-library-search").casefold()
             visible = [row for row in definitions if not query or _matches_draft(row["graph"], query)]
             if not visible:
                 st.caption("No pipelines match this search.")
@@ -1954,6 +1961,7 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
     from mn_molecular_design_studio.grouped_dataset_inputs import FIELD as GROUPED_INPUTS
     from mn_molecular_design_studio.pipeline_graph import SCREENING_STAGES
     from mn_molecular_design_studio.pipeline_run_preview import review_pipeline
+    from mn_molecular_design_studio.tool_submission_ui import validation_message, _open_results
     from mn_molecular_design_studio.pipeline_run_review_ui import (
         show_problems, show_readiness, show_review, show_workstations,
     )
@@ -2022,6 +2030,8 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
             saved_check = {}
         check = saved_check.get("result") or {}
         readiness = st.container()
+        if project_id:
+            st.caption("When you run this pipeline, project members can see the run and its included inputs.")
         with st.container(horizontal=True, vertical_alignment="center"):
             if not screen:
                 st.button("View run settings" if level == BASIC else "Pipeline settings", key=prefix + "-run-resources", on_click=st.session_state.update,
@@ -2041,7 +2051,7 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
                 check = {key: result[key] for key in ("valid", "ready_to_run", "file_validation", "warnings")
                          if key in result}
             except (ValueError, OSError, RuntimeError, TypeError) as exc:
-                check = {"error": str(exc) or "The pipeline did not pass validation."}
+                check = {"error": validation_message(exc)}
             st.session_state[check_key] = {"signature": signature, "result": check}
         with readiness:
             show_readiness(check)
@@ -2049,6 +2059,9 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
             try:
                 with st.spinner("Queueing pipeline…"):
                     job = submit_api("/api/v1/pipelines/run", request)["job"]
+                    if not isinstance(job, dict) or not (job.get("cluster_job_id") or
+                                                        job.get("task_group") and job.get("run_id")):
+                        raise ValueError("No pipeline job reference was returned.")
                 st.session_state[prefix + "-last-job"] = job
                 st.session_state[prefix + "-last-job-graph"] = graph["id"]
                 st.session_state["last_submitted_job"] = job
@@ -2057,7 +2070,9 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
                 st.session_state[prefix + "-run-notice"] = job.get("job_code") or _job_details_reference(job)
                 st.rerun()
             except (ValueError, OSError, RuntimeError, TypeError, KeyError) as exc:
-                st.error(str(exc))
+                st.error("Submission could not be confirmed. Check My Results before retrying.")
+                st.text(validation_message(exc))
+                _open_results("", project_id)
 
 
 def _decision_event(event, owner_id, graph, execution):
@@ -2089,6 +2104,32 @@ def _decision_event(event, owner_id, graph, execution):
     return response
 
 
+def _confirm_incoming(prefix, project_id, graph, saved, pending, submit_api):
+    """Stop before changing a canvas that has edits outside the saved revision."""
+    from .project_work_ui import _unsaved
+
+    if not graph or not _unsaved(prefix, graph, saved):
+        return True
+    with st.container(border=True):
+        st.subheader("Keep your current edits?")
+        st.write(f"“{graph['name']}” has unsaved changes. Opening “{pending['graph']['name']}” "
+                 "will replace this canvas.")
+        if project_id and st.button("Save changes and open", type="primary", key=prefix + "-save-before-open"):
+            try:
+                _save_draft(prefix, project_id, graph, submit_api)
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+                st.error(f"Could not save your edits. Your canvas is still open. {exc}")
+            else:
+                return True
+        if st.button("Keep editing current canvas", key=prefix + "-keep-before-open"):
+            st.session_state.pop("pipeline-pending-draft", None)
+            st.session_state[prefix + "-view"] = "editor"
+            st.rerun()
+        if st.button("Discard edits and open", key=prefix + "-discard-before-open"):
+            return True
+    return False
+
+
 def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jobs,
                             read_only_projects=(), execution_available=True, search_cluster_runs=None,
                             library_catalog_available=True, save_project_selector=None, can_edit_templates=False,
@@ -2099,7 +2140,8 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
     starting_points = shared_template_starting_points(opened_template["id"]) if opened_template else ()
     preset = None
     if preset_selector and not template_read_only:
-        project_column, picker, level_col = st.columns([1.8, 1.05, .9], vertical_alignment="bottom")
+        project_column, picker, level_col = st.container(key="pipeline-directory-controls").columns(
+            [1.8, 1.05, .9], vertical_alignment="bottom")
         with picker:
             preset = preset_selector(level_column=level_col)
         with project_column:
@@ -2132,7 +2174,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
     archived = [item for item in saved_drafts if item.get("archived_at")]
     trashed = [item for item in saved_drafts if item.get("trashed_at")]
     if project_id in read_only_projects:
-        st.title("Pipeline library")
+        controls_ui.title(st, "Pipelines")
         st.info("This project is read-only. You can inspect and download its saved pipeline graphs.")
         if st.button("Browse shared templates", key=prefix + "-browse-shared-templates"):
             st.session_state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = ""
@@ -2166,7 +2208,9 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
         else:
             st.caption("No saved pipelines in this project.")
         return
-    if not opened_template and opening_link:
+    pending = st.session_state.get("pipeline-pending-draft")
+    incoming = not opened_template and pending and pending["project_id"] == project_id
+    if not opened_template and opening_link and not incoming:
         st.session_state[request_key] = requested_pipeline
         linked = next((draft for draft in definitions if draft["graph"]["id"] == requested_pipeline), None)
         if linked:
@@ -2180,8 +2224,11 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
             _activate_graph(prefix, from_preview, _draft_revision(preview_prefix, from_preview))
     reuse_key = prefix + "-reuse"
     st.session_state.setdefault(reuse_key, True)
-    pending = st.session_state.get("pipeline-pending-draft")
-    if not opened_template and pending and pending["project_id"] == project_id:
+    if incoming:
+        current = st.session_state.get(state_key)
+        saved = next((item for item in definitions if current and item["graph"]["id"] == current["id"]), None)
+        if not _confirm_incoming(prefix, project_id, current, saved, pending, submit_api):
+            return
         _activate_graph(prefix, pending["graph"])
         st.session_state.pop("pipeline-pending-draft", None)
         if pending.get("md_record"):
@@ -2308,7 +2355,10 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
     from mn_molecular_design_studio.pipeline_saved_inputs import graph_structure_names
     names = graph_structure_names(graph, project_id)
     facts = canvas_facts(review, read_path=readable_input_path, names=names)
-    readiness = {key: {"status": step["status"], "issues": step["issues"]} for key, step in review.steps.items()}
+    readiness = {key: {"status": step["status"], "issues": []} for key, step in review.steps.items()}
+    for issue in review.issues:
+        if issue.node_id in readiness and not issue.unfinished:
+            readiness[issue.node_id]["issues"].append(issue.message)
     step_batches = {node_id: labels for node_id, step in review.steps.items() if (labels := batch_labels(step))}
     display_catalog = canvas_rows(canvas_catalog(graph["nodes"]), preset)
     value = _component()(graph=graph, catalog=display_catalog, screening_positions=ACTIVE_LEARNING_LAYOUT,
@@ -2331,7 +2381,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                          guided_setup=not opened_template and not graph["nodes"],
                          restore_viewport=bool(_draft_revision(prefix, graph) or st.session_state.get(prefix + "-restore-viewport")),
                          execution=execution, step_batches=step_batches, readiness=readiness, step_facts=facts,
-                         general_issues=[issue.message for issue in review.issues if not issue.node_id],
+                         general_issues=[i.message for i in review.issues if not i.node_id and not i.unfinished],
                          locate_step=st.session_state.pop(prefix + "-locate-step", None),
                          settings_update=st.session_state.get(prefix+"-settings-update"),
                          key=f"{prefix}-canvas-{reset_token}", default=None)
@@ -2554,7 +2604,10 @@ def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, 
         st.button("Refresh runs", key=prefix + "-refresh-runs", icon=":material/refresh:")
     submitted = st.session_state.pop(prefix + "-run-notice", None)
     if submitted:
-        st.success(f"Run submitted · {submitted}")
+        from .tool_submission_ui import _receipt
+        receipt = st.session_state.get(prefix + "-last-job")
+        if receipt and (not graph or st.session_state.get(prefix + "-last-job-graph") == graph["id"]):
+            _receipt({"job": receipt}, "Pipeline", project_id, pipeline=True)
     if not project_id:
         st.info("Choose a project to view pipeline runs.")
         return

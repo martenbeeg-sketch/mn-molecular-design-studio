@@ -45,6 +45,12 @@ def _projects(projects, key, *, default="", label="Project", optional=True, empt
     if not options:
         st.caption("Create a project in Projects before starting a calculation.")
         return ""
+    if key in {"database-use-project", "database-pipeline-project", "reuse-dataset-project",
+               "database-bound-md-project"} or key.startswith("continue-project-"):
+        from .project_context import current
+        pid = current(st.session_state)
+        if not default and pid in options:
+            default = pid
     if st.session_state.get(key) not in options:
         st.session_state[key] = default if default in options else options[0]
     return st.selectbox(label, options, key=key, persist_state=persist_state,
@@ -789,6 +795,8 @@ def _save_import(database, user, destination, records, audit, source_content, im
                 molecule_id = "mol-" + fingerprint[:32]
                 st.session_state["datasets-prepare-request"] = {"group_id": result["group_id"],
                     "molecule_id": molecule_id, "digest": hashlib.sha256(selected["files"][0]["content"]).hexdigest()}
+            if st.session_state.get("molecular-import-example"):
+                st.session_state["practice-dataset"] = result["group_id"]
             open_datasets(st.session_state, project_id=st.session_state.get("datasets-project", ""),
                           group_id=result["group_id"], molecule_id=molecule_id)
             st.session_state.pop("molecular-preselect-group", None)
@@ -1112,15 +1120,27 @@ def render_details(database, user, record, *, properties_outcome=None):
                             file_name=record["name"][:70] + "-complex.pdb", key=bundle_key + "-pdb")
                         st.download_button("Download matching ligand SDF", Path(prepared["ligand_sdf"]).read_bytes(),
                             file_name=record["name"][:70] + "-ligand.sdf", key=bundle_key + "-sdf")
-                    with st.popover("Use this bound pose in MD", width="stretch"):
-                        engine = st.selectbox("MD engine", ["OpenMM", "GROMACS"], key="database-bound-md-engine")
-                        project = _projects(load_organization().get("projects", []), "database-bound-md-project",
-                                            default=database.group(structure["group_id"], user)["project_id"], optional=True)
-                        if st.button("Open MD inputs", type="primary", disabled=not project, key="database-bound-md-open"):
-                            from mn_molecular_design_studio.database_selections import open_bound_pose_in_md
-                            open_bound_pose_in_md(database, user, record["id"], "ligand.md." + engine.lower(), project,
-                                                  structure_id=structure["id"])
-                            st.rerun()
+                    from . import tool_presets_ui
+                    from .auth import accessible_project_ids
+                    from .project_lifecycle import project_writable
+                    from .dataset_handoff_ui import sharing_notice
+
+                    engines = [name for name in ("OpenMM", "GROMACS")
+                               if "ligand.md." + name.lower() in tool_presets_ui.visible_workflows(user)]
+                    if engines:
+                        with st.popover("Use this bound pose in MD", width="stretch"):
+                            engine = st.selectbox("MD engine", engines, key="database-bound-md-engine")
+                            access = set(accessible_project_ids(user))
+                            projects = [p for p in load_organization().get("projects", []) if project_writable(p)
+                                        and (user.get("role") == "admin" or p["id"] in access)]
+                            project = _projects(projects, "database-bound-md-project",
+                                default=database.group(structure["group_id"], user)["project_id"], optional=len(projects) > 1)
+                            sharing_notice()
+                            if st.button("Open MD inputs", type="primary", disabled=not project, key="database-bound-md-open"):
+                                from mn_molecular_design_studio.database_selections import open_bound_pose_in_md
+                                open_bound_pose_in_md(database, user, record["id"], "ligand.md." + engine.lower(), project,
+                                                      structure_id=structure["id"])
+                                st.rerun()
                 elif (structure.get("context") or {}).get("database_structure_policy") == "bound_docking_complex":
                     if st.button("Open in Complex Analysis", key="database-bound-analysis-open-" + structure["id"]):
                         from mn_molecular_design_studio.complex_analysis_ui import open_database_complex
@@ -1298,14 +1318,19 @@ def result_project_reference(database, user, projects, sources, provenance, key,
                      persist_state="session")
 
 
-@st.dialog("Create molecule group", width="small", on_dismiss=_dismiss_library_dialog)
-def render_group_dialog(user, projects, ids, default_project="", *, database=None, dataset_mode=False,
+def render_group_dialog(user, projects, ids, default_project="", **options):
+    title = "Create dataset" if options.get("dataset_mode") or options.get("from_results") else "Create molecule group"
+    dialog = st.dialog(title, width="small", on_dismiss=_dismiss_library_dialog)(_group_form)
+    dialog(user, projects, ids, default_project, **options)
+
+
+def _group_form(user, projects, ids, default_project="", *, database=None, dataset_mode=False,
                         from_results=None, source_groups=None, source_structures=(), provenance=None):
     database = database if database is not None else MolecularDatabase()
     if ids:
         from mn_molecular_design_studio.database_actions_ui import selection_summary
         st.caption(selection_summary(ids, source_structures))
-    name = st.text_input("Selection name" if from_results else "Dataset name" if dataset_mode else "Group name",
+    name = st.text_input("Dataset name" if from_results or dataset_mode else "Group name",
                          key="molecular-group-name")
     if from_results:
         try:
@@ -1317,7 +1342,7 @@ def render_group_dialog(user, projects, ids, default_project="", *, database=Non
     else:
         project = _projects(projects, "molecular-group-project", default=default_project,
                             label="Project reference (optional)" if dataset_mode else "Project")
-    if st.button("Save selection" if from_results else "Create dataset" if dataset_mode else "Create group", type="primary", disabled=not name.strip(), key="molecular-group-save"):
+    if st.button("Save dataset" if from_results else "Create dataset" if dataset_mode else "Create group", type="primary", disabled=not name.strip(), key="molecular-group-save"):
         try:
             if dataset_mode or from_results:
                 from mn_molecular_design_studio.datasets import create_dataset
@@ -1752,58 +1777,57 @@ def render_database(user, projects):
         render_column_dialog(user, group_id)
 
 
-def render_use_selection(database, user, projects, ids, project_id="", *, structures=None, selected_files=None,
-                         selected_records=None):
-    from mn_molecular_design_studio.database_selections import open_in_tool
-    from mn_molecular_design_studio.bound_docking import is_bound_pose
-    from mn_molecular_design_studio.quality_tools import WORKFLOWS
+def render_use_selection(database, user, projects, ids, project_id="", *, selected_files=None,
+                         selected_records=None, allow_save=False):
+    """Return True when the caller should offer its source-specific save action."""
+    from . import database_selections, dataset_handoff_ui, selection_ui, tool_presets_ui
+    from .project_lifecycle import project_writable
 
-    records = selected_records if selected_records is not None else database.molecules_by_ids(user, ids)
-    if selected_files is not None:
-        # Keep the action menu scoped to these files. The read-only browser
-        # must not rebuild score projections or substitute a different pose.
-        records = [{**row, "structures": selected_files.get(row["id"], [])} for row in records]
-    compounds = all(len(row["components"]) == 1 and row["components"][0].get("smiles") for row in records)
-    options = {}
-    if compounds:
-        options.update({name: workflow for name, workflow in [("AutoDock Vina", "ligand.docking.vina"), ("GNINA", "ligand.docking.gnina"), ("Uni-Dock Pro", "ligand.docking.unidock_pro"), ("RosettaLigand", "ligand.docking.rosetta_ligand"), ("Nesso-1", "ligand.affinity.nesso")]})
-    if all(any(component["type"] == "protein" for component in row["components"]) for row in records):
-        options["Pipeline canvas"] = "pipeline"
-        options.update({profile["name"]: workflow for workflow, profile in WORKFLOWS.items() if profile["kind"] != "ligand"})
-    if records and all(any(c["type"] == "small_molecule" and c.get("smiles") for c in row["components"])
-                       for row in records):
-        source = getattr(database, "database", database)
-        poses = records if selected_files is not None else source.list_molecules(
-            user, molecule_ids=ids, limit=len(ids), collection="all")["items"]
-        if len(poses) == len(ids) and all(
-                any(is_bound_pose(item) for item in row["structures"])
-                or (row["structures"] and any(c["type"] == "protein" for c in row["components"])) for row in poses):
-            options["Pipeline Builder · saved ligand poses"] = "ligand-pose-pipeline"
-            options.update({profile["name"]: workflow for workflow, profile in WORKFLOWS.items() if profile["kind"] == "ligand"})
-    if records:
-        options["Boltz-2"] = "boltz2"
-    if len(records) == 1:
-        detail = records[0] if selected_files is not None else database.list_molecules(
-            user, molecule_ids=ids, collection="all")["items"][0]
-        if any(is_bound_pose(structure) for structure in detail["structures"]):
-            options.update({"OpenMM · bound pose": "ligand.md.openmm",
-                            "OpenMM (OMM CUDA) · bound pose": "ligand.md.openmm_omm_cuda",
-                            "GROMACS · bound pose": "ligand.md.gromacs"})
-        if any(row["type"] == "protein" for row in records[0]["components"]) and detail["structures"]:
-            options.update({name + " · receptor": workflow + ":receptor" for name, workflow in [("AutoDock Vina", "ligand.docking.vina"), ("GNINA", "ligand.docking.gnina"), ("Uni-Dock Pro", "ligand.docking.unidock_pro"), ("RosettaLigand", "ligand.docking.rosetta_ligand")]})
-    if not options:
-        st.caption("Create a group or export the selected molecules for reuse.")
-        return
-    with st.popover("Use in tool", width="stretch"):
-        tool = st.selectbox("Tool", list(options), key="database-use-tool")
-        selected_project = _projects(projects, "database-use-project", default=project_id, optional=True)
-        if st.button("Open inputs", type="primary", disabled=not selected_project, key="database-open-tool"):
-            try:
-                open_in_tool(database, user, ids, options[tool], selected_project, structures=structures)
-            except (OSError, PermissionError, ValueError) as exc:
-                st.error(str(exc))
-            else:
-                st.rerun()
+    if selected_files is None:
+        records = database.list_molecules(user, molecule_ids=ids, limit=len(ids), collection="all")["items"]
+    else:
+        # Never rebuild a result's score projections or substitute another version.
+        members = selected_records if selected_records is not None else database.molecules_by_ids(user, ids)
+        records = [{**row, "structures": selected_files.get(row["id"], [])} for row in members]
+    if {r["id"] for r in records} != set(ids):
+        raise PermissionError("The selection changed. Refresh the list and choose the records again.")
+    routes = selection_ui.menu(tool_presets_ui.current_preset(user)).records(records)
+    projects = [row for row in projects if project_writable(row)]
+    if getattr(database, "input_only", False):
+        from . import datasets
+        group = database.database.group(database.group_id, user)
+        projects = [p for p in projects if datasets.in_scope(group, user, p["id"])]
+    target = selection_ui.destination(routes, "database-destination", save=allow_save, project=bool(projects))
+    if target in (None, "save"):
+        return target == "save"
+    label, destinations = {"tool": ("Tool", routes.tools), "pipeline": ("Input", routes.pipelines),
+                           "analysis": ("Analysis method", routes.analyses)}[target]
+    action = st.selectbox(label, list(destinations), key="database-use-" + target, format_func=destinations.get)
+    project = _projects(projects, "database-use-project", default=project_id, optional=len(projects) > 1,
+                        empty_label="Choose a project")
+    if action in ("sequence-input", "boltz2", "compounds-input"):
+        st.caption("Only molecular sequences or SMILES are used. Coordinates stay in the library.")
+    elif target == "analysis":
+        selection_ui.analysis_notice(action)
+    dataset_handoff_ui.sharing_notice()
+    if target == "pipeline":
+        proceed = dataset_handoff_ui.open_pipeline_button(project, ready=bool(project))
+    else:
+        proceed = st.button("Open inputs" if target == "tool" else "Review analysis", type="primary",
+                            disabled=not project, key="database-open-" + target)
+    if proceed:
+        structures = selection_ui.exact_versions(records)
+        if target == "pipeline":
+            graph = database_selections.pipeline_for_selection(
+                database, user, ids, project, action, structures=structures,
+                versions={r["id"]: r["structures"] for r in records})
+            st.session_state.pop("data-browser-selection-dialog", None)
+            dataset_handoff_ui.open_pipeline(project, graph)
+        else:
+            database_selections.open_in_tool(database, user, ids, action, project, structures=structures)
+            st.session_state.pop("data-browser-selection-dialog", None)
+            st.rerun(scope="app")
+    return False
 
 
 def render_molecule_picker(user, *, key, allowed_types=None, multiple=False, project_id=None, max_items=None,

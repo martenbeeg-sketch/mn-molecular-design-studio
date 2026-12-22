@@ -26,20 +26,17 @@ def _message(exc):
 
 
 @st.dialog("Save to Data Browser", width="large")
-def _dialog(plan, title, labels, evaluation, selection_key):
+def _dialog(plan, title, labels, evaluation):
     user = st.session_state.get("_molecular_database_user") or {}
     n = len(plan.entries)
     unique = len({entry.molecule for entry in plan.entries})
     st.subheader(title)
     st.caption("Source · " + plan.source.run_dir.name)
-    cards = st.columns(4)
-    for col, label, value in zip(cards, ("Selected records", "Molecules", "Structures", "New molecules"),
-                                 (n, unique, plan.structures, unique - plan.known)):
-        col.metric(label, f"{value:,}")
-    st.caption(f"Existing molecules reused · {plan.known:,}. "
-               "Each selected record keeps its own measurements and source.")
+    st.write(" · ".join((_count(n, "record"), _count(unique, "molecule"), _count(plan.structures, "structure"))))
+    st.caption(f"New molecules · {unique - plan.known:,}   |   Reused · {plan.known:,}. "
+               "Each record keeps its own measurements and source.")
     if not plan.exists and plan.previously_saved:
-        st.info(f"{plan.previously_saved:,} of {n:,} selected records already appear in saved selections. "
+        st.info(f"{plan.previously_saved:,} of {n:,} selected records already appear in saved collections. "
                 "This collection will keep exactly the set under review.")
     if plan.receptor:
         st.caption("Includes one shared receptor in the original docking frame.")
@@ -85,7 +82,7 @@ def _dialog(plan, title, labels, evaluation, selection_key):
         st.caption("The new collection belongs to the source project. Project members can see it.")
     else:
         st.caption("The new collection is personal. Administrators can also access it.")
-    st.caption("Structure files are copied into Data Browser storage. No trajectories or private review notes are copied.")
+    st.caption("Structure files are copied. Trajectories and private notes stay out of Data Browser.")
     name = st.text_input("Collection name", value=f"{title} · {plan.source.run_dir.name}"[:160],
                          max_chars=160, key=plan.group_id + "-name")
     include = False
@@ -97,7 +94,7 @@ def _dialog(plan, title, labels, evaluation, selection_key):
     save, cancel = st.columns(2)
     if cancel.button("Cancel", width="stretch"):
         st.rerun(scope="app")
-    if save.button("Save selection", type="primary", width="stretch"):
+    if save.button("Save to Data Browser", type="primary", width="stretch"):
         try:
             with st.spinner("Verifying and saving the selected records…"):
                 group = registration.save(plan, user, name, evaluation=evaluation if include else None,
@@ -105,8 +102,7 @@ def _dialog(plan, title, labels, evaluation, selection_key):
         except (ValueError, OSError, sqlite3.Error) as exc:
             _message(exc)
             return
-        st.session_state["latest-result-collection"] = (selection_key, group)
-        st.rerun(scope="app")
+        _open(group)
 
 
 def _details(snapshots, choice):
@@ -125,11 +121,10 @@ def action(panel, source, order, labels, key, *, title="Selected record", snapsh
     user = st.session_state.get("_molecular_database_user") or {}
     if not user.get("id"):
         return
-    selection_key = registration.digest([user["id"], key, source.kind, title, order, [labels[i] for i in order]])
     if panel is st:
         panel = st.container(horizontal=True)
     locked = read_only_workspace() or bool(os.environ.get("MDS_DATA_BROWSER_DATABASE_ROOT"))
-    if panel.button("Continue with…", icon=":material/arrow_forward:", key=key + "-continue",
+    if panel.button("Use selected data", icon=":material/arrow_forward:", key=key + "-continue",
                     disabled=locked, help=f"{title} · {len(order):,} selected. Review the inputs before continuing."):
         from .result_continuation_ui import dialog
 
@@ -156,20 +151,7 @@ def action(panel, source, order, labels, key, *, title="Selected record", snapsh
         except (ValueError, OSError, sqlite3.Error) as exc:
             _message(exc)
         else:
-            _dialog(plan, title, [labels[i] for i in order], _details(snapshots, title), selection_key)
-    latest = st.session_state.get("latest-result-collection")
-    if isinstance(latest, tuple) and latest[0] == selection_key:
-        group = latest[1]
-        from .molecular_database import MolecularDatabase
-
-        try:
-            saved = MolecularDatabase().group(group, user)
-        except (OSError, sqlite3.Error, ValueError):
-            return
-        origin = saved["origin"]
-        if (origin.get("run_id"), origin.get("task_group")) == (source.run_dir.name, source.run_dir.parent.name):
-            if panel.button("Open saved collection", key=key + "-open-saved", help=saved["name"]):
-                _open(group)
+            _dialog(plan, title, [labels[i] for i in order], _details(snapshots, title))
 
 
 def saved_contacts(database, user, analysis):
@@ -233,40 +215,6 @@ def _check_files(database, user, group_id, key):
         st.success("Verified on this workstation.")
 
 
-def saved_groups(run_dir, user):
-    from .molecular_database import MolecularDatabase
-    from .molecular_database_results import list_saved_run_collections
-
-    database = MolecularDatabase()
-    try:
-        groups = [g for g in list_saved_run_collections(run_dir, user, database=database)
-                  if g["origin"].get("result_registration") and not g["origin"].get("_replica_node")]
-    except (OSError, sqlite3.Error, ValueError):
-        st.caption("Saved selection status unavailable.")
-        return
-    if not groups:
-        st.caption("No saved review collections here yet. Supported records and shortlists have a Save to Data Browser button.")
-        return
-    ids = {g["id"]: g for g in groups}
-    choices = list(ids)
-    key = "result-saved-" + registration.digest([user["id"], run_dir])
-    with st.container(border=True):
-        if len(choices) > 1:
-            chosen = st.selectbox("Saved selections", choices, key=key, format_func=lambda k:
-                f'{ids[k]["name"]} · {ids[k]["origin"]["result_registration"]["count"]:,} records · {k[-6:]}')
-        else:
-            chosen = choices[0]
-            st.write(ids[chosen]["name"])
-        receipt = ids[chosen]["origin"]["result_registration"]
-        st.caption("Saved · " + _summary(receipt))
-        with st.container(horizontal=True):
-            if st.button("Open in Data Browser", icon=":material/database:", key=key + "-open"):
-                _open(chosen)
-            check_slot = st.empty()
-        with check_slot.container():
-            _check_files(database, user, chosen, key + "-check")
-
-
 def collection_origin(database, user, group_id):
     from .result_registration_status import source_reference
 
@@ -278,6 +226,9 @@ def collection_origin(database, user, group_id):
     receipt = origin.get("result_registration")
     if not receipt:
         return
+    st.caption("Saved in Data Browser · " + _summary(receipt) + " · " +
+               _count(receipt.get("analyses", 0), "linked analysis", "linked analyses") +
+               ". Select rows and choose Use selected data to start another calculation.")
     with st.container(horizontal=True, vertical_alignment="center"):
         if st.button("Back to source result", icon=":material/arrow_back:", key="result-origin-back"):
             from .cluster.ui import _navigate_to_job_details
@@ -287,7 +238,7 @@ def collection_origin(database, user, group_id):
                 st.warning("The original run is unavailable to this account. The saved copy remains accessible.")
             else:
                 _navigate_to_job_details(reference)
-        with st.popover("Saved selection details", icon=":material/receipt_long:"):
+        with st.popover("Saved result details", icon=":material/receipt_long:"):
             st.write(_summary(receipt))
             st.text(origin["run_id"])
             st.caption("Source workstation · " + origin["source_workstation"])

@@ -8,6 +8,8 @@ import time
 
 import streamlit as st
 
+from mn_molecular_design_studio import workspace_controls as controls_ui
+
 from mn_molecular_design_studio.cluster.ui import display_tool_label
 from mn_molecular_design_studio.projects import cleanup_plan, collection_inventory, project_inventory
 from mn_molecular_design_studio import project_browser
@@ -117,29 +119,35 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         st.warning("This project is no longer available. Choose another project.")
         selected = None
 
-    with st.container(horizontal=True, vertical_alignment="center", key="projects-header"):
+    with controls_ui.header("projects-header"):
         if selected:
             st.button("All projects", icon=":material/arrow_back:", key="projects-back",
                       on_click=st.session_state.pop, args=("projects-detail", None), type="tertiary")
         else:
-            st.title("Projects", anchor=False)
-        with st.container(horizontal=True, horizontal_alignment="right", vertical_alignment="center", width="content"):
-            reload_requested = st.button("Refresh", icon=":material/refresh:", key="projects-refresh", type="tertiary")
+            controls_ui.title(st, "Projects")
+        with controls_ui.actions():
+            compact = controls_ui.compact(user)
+            reload_requested = controls_ui.refresh("projects-refresh", "project activity")
             if st.button("New project", icon=":material/add:", key="projects-new", disabled=read_only,
                          type="secondary" if selected else "primary"):
                 on_create()
     render_notice()
     render_pending(user, coordinator, read_only=read_only)
-    if not selected:
+    if not selected and not compact:
         from .project_storage_ui import directory
         directory(user, coordinator, read_only)
     if name := st.session_state.pop("projects-last-created", None):
         st.success("Project created: " + name)
     if notice := st.session_state.pop("projects-cancel-notice", None):
         st.success(notice)
+    from . import getting_started_ui, getting_started
+    if not selected:
+        getting_started_ui.exercise_card(user, projects, directory=True)
+        getting_started_ui.welcome(user, projects, read_only=read_only)
     if not projects:
         st.session_state.pop("projects-inventory", None)
-        st.info("No accessible projects. Create a project to group your research.")
+        if read_only or getting_started.hidden(user):
+            st.info("No accessible projects. Create a project or ask your instructor for access.")
         return
     scope = (str(user.get("id") or ""), user.get("role"), tuple(sorted(str(row["id"]) for row in projects)))
     snapshot = st.session_state.get("projects-inventory")
@@ -147,7 +155,8 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         st.session_state.pop("project-local-storage", None)
     if reload_requested or not snapshot or snapshot["scope"] != scope or time.monotonic() - snapshot["loaded_at"] > 60:
         try:
-            data = load_inventory()
+            with st.spinner("Loading project activity…"):
+                data = load_inventory()
         except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
             st.error(f"Could not load project data: {exc}. No cleanup is available until the inventory can be checked.")
             return
@@ -184,6 +193,8 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     if not selected:
         if choice := project_browser.render(items, viewer, datasets=on_datasets is not None, launch=launch):
             kind, pid, job = choice
+            from . import project_context
+            project_context.request(st.session_state, pid)
             if kind not in ("open", "attention"):
                 st.session_state["project-origin"] = (viewer, pid, "directory")
             if kind == "recent":
@@ -210,7 +221,9 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         return f"{item['project']['name']} · {count:,} {'run' if count == 1 else 'runs'}{suffix}"
 
     def switch_project():
+        from . import project_context
         pid = st.session_state["projects-selected"]
+        project_context.request(st.session_state, pid)
         st.session_state["projects-detail"] = pid
         st.session_state["project-section-" + pid] = "Overview"
 
@@ -236,7 +249,7 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     elif not project_writable(project):
         st.warning("New work is paused during project cleanup.")
     if (project.get("library_admission_review") or {}).get("status") == "pending":
-        st.info("Legacy results stay in My results pending admission review. Completion and computed analyses do not mean a design passed.")
+        st.info("Legacy results stay in My Results pending admission review. Completion and computed analyses do not mean a design passed.")
 
     st.html("""<style>
         @media (max-width: 640px) {
@@ -286,6 +299,10 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
                 st.error("Could not verify project collections. Refresh before reviewing storage or cleanup.")
                 return
         if tab == "Settings & access":
+            if notice := st.session_state.pop("exercise-notice", None):
+                st.success(notice)
+            if writable:
+                getting_started_ui.editor(user, project)
             project_team_ui.render(user, project, on_rename=on_rename, read_only=read_only)
         elif tab == "Storage & archive":
             project_storage_ui.storage(user, item, coordinator, on_archive=on_archive,
@@ -313,6 +330,7 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
             linked = project_datasets(user, selected, projects)
         except (OSError, ValueError, RuntimeError, sqlite3.Error):
             st.warning("Linked datasets could not be counted. Open Datasets to check the library.")
+    getting_started_ui.exercise_card(user, [project], directory=False)
     with st.container(border=True, key="project-summary"):
         _activity_summary(activity, selected)
         with st.container(horizontal=True, vertical_alignment="center", key="project-workspaces"):
@@ -342,6 +360,13 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
             from .navigation import open_project_job
             st.session_state["project-origin"] = (viewer, selected)
             open_project_job(st.session_state, selected, choice[2])
+            st.rerun()
+    elif writable and linked == []:
+        st.caption("Start with a structure, a sequence or a compound collection. Your first run will appear here.")
+        if st.button("Import data for this project", key="project-first-import", icon=":material/upload:"):
+            from .navigation import request_dataset_import
+            request_dataset_import(st.session_state, project_id=selected)
+            st.session_state["project-origin"] = (viewer, selected)
             st.rerun()
     else:
         st.info("No current runs. Open Datasets to review inputs or start work in Tools or Pipelines."
@@ -522,7 +547,7 @@ def render_execution_dependencies(run, *, on_cancel=None, read_only=False):
                  hide_index=True, use_container_width=True)
     active = {identity(row): row for row in run["jobs"] if str(row.get("status") or "").lower() not in TERMINAL}
     if not active:
-        st.caption("All recorded executions are finished. Cancellation does not remove saved results or SQL data.")
+        st.caption("All recorded executions are finished. Cancellation does not remove saved results or data in Data Browser.")
         return
     target_key = "projects-cancel-execution-" + selected
     if st.session_state.get(target_key) not in active:

@@ -88,6 +88,29 @@ def test_summary_retains_all_models_and_single_target_uses_exact_version(databas
     assert params["target_chains"] and not params["hotspots"]
 
 
+def test_open_library_shortlist_directly_verifies_its_version_without_creating_a_dataset(database, monkeypatch):
+    from dataclasses import replace
+    from mn_molecular_design_studio import browser_shortlist_reuse, database_ui
+
+    models, _ = _picks(database)
+    selection = _resolve(database, [models[0]])
+    before = database.groups(USER)
+    sid = models[0].ref[1]
+    mid, digest = selection.files[sid]
+
+    def open_inputs(scoped, user, projects, ids, **kwargs):
+        assert ids == [mid] and kwargs["selected_files"][mid][0]["id"] == sid
+        assert scoped.structure_file(user, sid).stem == digest
+        return False
+
+    monkeypatch.setattr(database_ui, "render_use_selection", open_inputs)
+    assert browser_shortlist_reuse._direct(database, USER, [], selection) is None
+    changed = replace(selection, files={sid: (mid, "0"*64)})
+    with pytest.raises(ValueError, match="shortlisted version"):
+        browser_shortlist_reuse._direct(database, USER, [], changed)
+    assert database.groups(USER) == before
+
+
 def test_recheck_exact_evaluation_digest_and_access_before_any_save(database):
     models, poses = _picks(database)
     wrong = models[0]._replace(ref=(*models[0].ref[:4], "changed", *models[0].ref[5:]))

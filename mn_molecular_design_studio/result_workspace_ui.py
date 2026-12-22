@@ -49,7 +49,7 @@ def selection_link(reference, run_dir, *, job=None):
         st.markdown("**Continue with selected records**")
         start = "Open a shortlist or saved evaluation." if kind == "ranking" else (
             "Select one record or turn on **Evaluate** and open your shortlist.")
-        st.caption(start + " Choose **Continue with…** for compatible analyses, tools and pipelines.")
+        st.caption(start + " Choose **Use selected data** for compatible analyses, tools and pipelines.")
         st.button("Choose records", icon=":material/checklist:", on_click=choose,
                   key="choose-records-" + reference)
 
@@ -160,7 +160,7 @@ def report_rows(summary, metrics, *, limit=10):
     return rows[:limit]
 
 
-def recorded_report(reference, summary, metrics, files, *, allow_files=True):
+def recorded_report(reference, summary, metrics, files, *, allow_files=True, recovery=False):
     """Give report-only jobs and interrupted runs a useful landing view."""
     from collections import Counter
     from .result_details_ui import _main_measurements
@@ -183,15 +183,16 @@ def recorded_report(reference, summary, metrics, files, *, allow_files=True):
     else:
         st.caption("No files are indexed for this run.")
     with st.container(horizontal=True):
-        if counts.get("Logs"):
+        if not recovery and counts.get("Logs"):
             st.button("Review logs", key="report-logs-" + reference, icon=":material/description:",
                       on_click=st.session_state.update, args=({section_key(reference): "Logs"},))
         if allow_files:
             st.button("Browse files" if counts else "Open run files", key="report-files-" + reference,
                       icon=":material/folder_open:", on_click=st.session_state.update,
                       args=({section_key(reference): "Files"},))
-        st.button("Check settings", key="report-settings-" + reference, icon=":material/tune:",
-                  on_click=st.session_state.update, args=({section_key(reference): "Run details"},))
+        if not recovery:
+            st.button("Check settings", key="report-settings-" + reference, icon=":material/tune:",
+                      on_click=st.session_state.update, args=({section_key(reference): "Run details"},))
 
 
 def run_details(reference, inputs, metadata, result, *, campaign=None):

@@ -1,4 +1,4 @@
-"""Pick accessible saved outputs from the Data browser inside Datasets import."""
+"""Pick accessible saved outputs from the Data Browser inside Datasets import."""
 from __future__ import annotations
 
 from collections import Counter, defaultdict
@@ -14,7 +14,7 @@ from mn_molecular_design_studio.navigation import discard_import, open_project_r
 
 
 def _runs(database, user, projects):
-    """Use the same saved outcomes and campaign grouping as the Data browser."""
+    """Use the same saved outcomes and campaign grouping as the Data Browser."""
     if not database.path.is_file():
         return [], {}
     cache = data_browser_ui._cache(database)
@@ -70,11 +70,11 @@ def _source(index, name, keys, available):
 
 
 def _other_sources(project):
-    st.caption("This list uses saved outputs in Data browser. A completed job can still have no saved molecules. "
-               "Open My results to review the job and save eligible outputs. Designs need a recorded pass or an "
+    st.caption("This list uses saved outputs in Data Browser. A completed job can still have no saved molecules. "
+               "Open My Results to review the job and save eligible outputs. Designs need a recorded pass or an "
                "explicit selection. Scores and analyses stay with the original results.")
     with st.container(horizontal=True):
-        if st.button("Open My results", key="molecular-import-jobs", icon=":material/query_stats:"):
+        if st.button("Open My Results", key="molecular-import-jobs", icon=":material/query_stats:"):
             discard_import(st.session_state)
             open_project_results(st.session_state, project or "")
             st.rerun(scope="app")
@@ -379,11 +379,11 @@ def _save(database, user, projects, project, sources, files, run_name, selected)
     reference = database_ui.result_project_reference(database, user, projects, sources, provenance,
                                                      "molecular-import-result-project", default=project)
     st.caption("This personal dataset will open in Datasets → From results. Choose Sharing there to give others access. "
-               "Project links leave access unchanged. The original results stay in Data browser.")
+               "Project links leave access unchanged. The original results stay in Data Browser.")
     if name and any(g["name"].casefold() == name.casefold()
                     for g in datasets.catalog(database, user, source="results",
                                               summary_cache=st.session_state.setdefault("saved-selection-summary-cache", {}))):
-        st.warning("A saved selection already has this name. Saving creates a separate dataset. "
+        st.warning("A saved dataset already has this name. Saving creates a separate dataset. "
                    "Use a different name to tell them apart.")
     if _footer(3).button("Create dataset", type="primary", key="molecular-import-commit", disabled=not name):
         try:

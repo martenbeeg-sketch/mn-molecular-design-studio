@@ -1,9 +1,12 @@
 """Tools browser. Only the authenticated menu is projected into the component."""
 from __future__ import annotations
 
+from hashlib import sha256
 from pathlib import Path
 
 import streamlit as st
+
+from mn_molecular_design_studio import workspace_controls as controls_ui
 
 from . import tool_levels, tool_presets_ui
 from .design_capabilities import ANALYSIS_TASKS
@@ -142,7 +145,7 @@ def render_catalog(*, highlight_days):
     heading, picker, level = st.container(key="tools-directory-controls").columns(
         [1.25, 1.1, .85], vertical_alignment="center",
     )
-    heading.title("Tools")
+    controls_ui.title(heading, "Tools")
     with picker:
         preset = tool_presets_ui.selector(level_column=level)
     rows, _ = tool_presets_ui.tile_rows(preset)
@@ -170,6 +173,7 @@ def render_catalog(*, highlight_days):
     restore = st.session_state.pop("tools-return", {}).get("view", {})
     result = _browser(
         data={"items": items, "restore": restore,
+              "viewKey": sha256(repr((st.session_state.get("workspace-tab"), scope)).encode()).hexdigest(),
               "compact": bool(preset and preset["level"] == tool_levels.BASIC),
               "compare": preset is None, "days": highlight_days},
         key=key, on_action_change=lambda: None,

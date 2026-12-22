@@ -31,6 +31,48 @@ class ReadOnlyLibrary(MolecularDatabase):
             connection.close()
 
 
+class SelectedResults(ReadOnlyLibrary):
+    """Keep the original membership even if a newer dataset uses the same identity."""
+
+    def __init__(self, root, sources, *, expected_digests=None):
+        super().__init__(root)
+        self.sources = dict(sources)
+        self.expected_digests = dict(expected_digests or {})
+
+    def _read_authorized_structure(self, row, user):
+        content, suffix = super()._read_authorized_structure(row, user)
+        if (row["id"] in self.expected_digests
+                and hashlib.sha256(content).hexdigest() != self.expected_digests[row["id"]]):
+            raise ValueError("This file no longer matches the shortlisted version. Review the original result.")
+        return content, suffix
+
+    def molecules_by_ids(self, user, ids):
+        selected = {mid: self.sources.get(mid) for mid in ids}
+        if not selected or not all(selected.values()):
+            raise ValueError("Choose results with an identifiable source collection.")
+        members, access = {}, {}
+        with self.connection() as connection:
+            rows = connection.execute("""
+                SELECT mm.molecule_id AS id, mm.group_id, mm.name, mm.components, mm.metadata,
+                       g.name AS collection, g.project_id, g.owner_id, g.origin
+                FROM json_each(?) pick
+                JOIN molecule_members mm ON mm.group_id=pick.value AND mm.molecule_id=pick.key
+                JOIN molecule_groups g ON g.id=mm.group_id
+            """, (json.dumps(selected),))
+            for row in rows:
+                gid = row["group_id"]
+                if gid not in access:
+                    access[gid] = self._can_read(row, user)
+                if access[gid]:
+                    members[row["id"]] = {
+                        "id": row["id"], "name": row["name"], "group_id": gid,
+                        "collection": row["collection"], "project_id": row["project_id"],
+                        "components": json.loads(row["components"]), "metadata": json.loads(row["metadata"])}
+        if set(members) != set(selected):
+            raise PermissionError("The original results are no longer available. Refresh your selection.")
+        return [members[mid] for mid in selected]
+
+
 def saved_receptor_file(database, user, structure):
     from mn_molecular_design_studio.bound_docking import receptor_file
 

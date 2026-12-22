@@ -149,7 +149,7 @@ def shortcuts(project, *, datasets, launch):
 def render(items, viewer, *, datasets=False, launch=False, recent_only=False):
     """Client-side sorting and search keep their original, access-scoped indices."""
     ids = list(items)
-    scope = sha256(repr((viewer, ids)).encode()).hexdigest()[:24]
+    scope = sha256(repr((st.session_state.get("workspace-tab"), viewer, ids)).encode()).hexdigest()[:24]
     cards, targets = [], {}
     for pid, item in items.items():
         recent = list(_recent(item["activity"]))

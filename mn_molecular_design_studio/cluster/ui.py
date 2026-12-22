@@ -19,6 +19,8 @@ from pathlib import Path, PurePosixPath
 import pandas as pd
 import streamlit as st
 
+from mn_molecular_design_studio import workspace_controls as controls_ui
+
 from . import config, progress as job_progress, result_history, result_history_ui, transport
 from .workstation_access import activity as _activity
 
@@ -2678,17 +2680,19 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             if str(key).startswith(("cluster-results-select-", "cluster-results-table-", "cluster-results-pipeline-select-")):
                 st.session_state.pop(key, None)
         st.session_state["cluster-results-selected"] = {}
-    header = st.container(horizontal=True, vertical_alignment="center", horizontal_alignment="distribute")
-    header.title("My results", width="content")
+    header = controls_ui.header("results-header")
+    controls_ui.title(header, "My Results")
     switch = header.container(width="content")
-    actions = header.container(horizontal=True, vertical_alignment="center", width="content")
+    actions = controls_ui.actions(header)
+    with actions:
+        controls_ui.compact(user)
     live_updates = actions.toggle(
         "Live updates",
         key="cluster-results-live-updates",
         help="Refresh the job list every 15 seconds while jobs are active.",
         on_change=_rerun_results_app,
     )
-    refresh_requested = actions.button("Refresh", icon=":material/refresh:", key="cluster-results-refresh")
+    refresh_requested = controls_ui.refresh("cluster-results-refresh", "workstation results", panel=actions)
     if message := st.session_state.pop("cluster-results-flash", None):
         st.success(message)
     if failures := st.session_state.pop("cluster-results-purge-errors", None):
@@ -2751,7 +2755,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
         st.warning("No complete workstation report is available. Only local jobs are shown.")
     elif stale:
         st.info("The workstation refresh was incomplete. Remote job statuses are from the last successful refresh.")
-    history = actions.popover("History", icon=":material/history:")
+    history = controls_ui.menu("History", panel=actions, icon="history")
     if synced := snapshot.get("synchronized_at"):
         history.caption("Last complete workstation report · " + str(synced)[:19].replace("T", " ") + " UTC")
     if snapshot.get("cache_write_failed"):
@@ -2993,6 +2997,10 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
     if group != "All":
         display_entries = [entry for entry in display_entries if status_group(_entry_status(entry)) == group]
 
+    if not rows and not stale and not (query or selected_tools or statuses or machine or producers) and group == "All":
+        from mn_molecular_design_studio.getting_started_ui import empty_results
+        empty_results()
+        return
     if view == "Calendar":
         from mn_molecular_design_studio.results_calendar_ui import render_results_calendar
 
@@ -3501,7 +3509,7 @@ def _remote_job_actions(jid, row, user, token, submit):
     if row.get("local_reference"):
         with st.expander("Use the whole source job"):
             st.caption("This action uses the full job. For individual records, open a saved selection or "
-                       "choose Continue with… in Results.")
+                       "choose Use selected data in Results.")
             workflow = st.selectbox("Next step", ["analysis.ipsae", "analysis.rosetta", "sequence.mpnn", "refolding.boltz2_complex"],
                                     format_func=lambda v: {"analysis.ipsae": "ipSAE interface confidence", "analysis.rosetta": "Rosetta interface analysis", "sequence.mpnn": "ProteinMPNN sequence redesign", "refolding.boltz2_complex": "Boltz-2 complex prediction"}[v], key="cluster-analysis-" + jid)
             if workflow == "analysis.ipsae":
@@ -3561,7 +3569,6 @@ def render_job(reference, user, token, submit, *, projects=()):
     if row.get("wait_reason"):
         st.info(row["wait_reason"])
     from mn_molecular_design_studio.tool_presets_ui import result_guide
-    result_guide(row.get("status"), row.get("error"), remote=True)
     transfer = row.get("library_transfer")
     if transfer:
         transferred = int(transfer.get("transferred_bytes") or 0)
@@ -3583,9 +3590,14 @@ def render_job(reference, user, token, submit, *, projects=()):
     inspectable = bool(online and row.get("local_reference"))
     artifacts = [a for a in row.get("artifacts") or [] if a.get("relative_path")] if inspectable else []
     can_register = online and pipeline and row.get("status") == "completed" and row.get("node_id")
+    logs = any(workspace_ui.is_log(a["relative_path"]) for a in artifacts)
+    result_guide(row.get("status"), row.get("error"), remote=True, reference=reference, job=row,
+                 project=row.get("project_id"), user=user, pipeline=pipeline and inspectable, logs=logs)
+    from mn_molecular_design_studio.result_links_ui import storage
+    storage(reference, row, user, peer=True)
     view = workspace_ui.section(
         reference, pipeline=pipeline and inspectable, files=bool(artifacts),
-        logs=any(workspace_ui.is_log(a["relative_path"]) for a in artifacts),
+        logs=logs,
         actions=bool(inspectable or can_register),
     )
     if view == "Use results":

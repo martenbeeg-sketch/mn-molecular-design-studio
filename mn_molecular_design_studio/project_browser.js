@@ -172,9 +172,9 @@ function drawActivity(section, matches, limit, choose) {
 
 export default function({data, parentElement, setTriggerValue}) {
   const root = parentElement.querySelector(".projects");
-  const view = root.scope === data.scope ? root.view : {...data.restore};
-  root.scope = data.scope;
-  root.view = view;
+  const remembered = window.studioProjectView;
+  const view = remembered?.scope === data.scope ? remembered.view : {...data.restore};
+  if (!data.recentOnly) window.studioProjectView = {scope: data.scope, view};
   const choose = (kind, index, key) => setTriggerValue("action", {kind, index, key, scope:data.scope, view:{...view}});
   const cards = data.cards.map((p,index) => ({...p, index, timestamp:Date.parse(p.updated) || 0,
     search:normalize([p.name,p.description,p.tags,...p.aliases].join(" "))}));

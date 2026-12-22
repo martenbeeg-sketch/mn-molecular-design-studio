@@ -121,7 +121,7 @@ def test_save_selected_models_privately_with_exact_source_files(database, monkey
 
     def dialog():
         # AppTest runs the whole script for each dialog interaction.
-        _button(app, "Save selection").click().run()
+        _button(app, "Save as dataset").click().run()
         assert not app.exception
 
     dialog()
@@ -129,7 +129,7 @@ def test_save_selected_models_privately_with_exact_source_files(database, monkey
     dialog()
     app.button(key="chart-selection-confirm").click()
     dialog()
-    assert any("Saved selections" in message.value for message in app.success)
+    assert any("Shortlists & datasets" in message.value for message in app.success)
     saved, = [g for g in database.groups(USER) if g["name"] == "My chart sample"]
     assert saved["molecule_count"] == 1 and saved["visibility"] == "personal"
     assert not database.groups(OTHER)
@@ -152,7 +152,7 @@ def test_missing_axis_and_inclusive_ranges_cover_the_same_rows_as_the_table(data
         assert not app.exception
 
     show("Missing value")
-    assert _button(app, "Check 1 row") and _button(app, "Save selection")
+    assert _button(app, "Check 1 row") and _button(app, "Save as dataset")
     assert [r["Structure ID"] for r in _export(app)] == ids[:1]
     show("Within range")
     low, high, y_low, y_high = [v for v in app.number_input if v.label in ("Minimum", "Maximum")]
@@ -163,7 +163,7 @@ def test_missing_axis_and_inclusive_ranges_cover_the_same_rows_as_the_table(data
     assert [r["Structure ID"] for r in _export(app)] == ids[1:]
     app.number_input(key=y_low.key).set_value(0.1).run()
     assert any("minimum exceeds" in w.value for w in app.warning)
-    assert not any(b.label == "Save selection" for b in app.button)
+    assert not any(b.label == "Save as dataset" for b in app.button)
     app.toggle(key="data-browser-protein-charts").set_value(False).run()
     assert [r["Structure ID"] for r in _export(app)] == ids
 

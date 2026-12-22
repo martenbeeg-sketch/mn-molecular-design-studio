@@ -32,7 +32,7 @@ def _library(database, *, user=USER, name="Research compounds", **kwargs):
 
 
 def _saved_selector(app):
-    return next(field for field in app.selectbox if field.label == "Saved selection")
+    return next(field for field in app.selectbox if field.label == "Saved dataset")
 
 
 def _select_rows(app, marker, rows, *, cells=()):
@@ -48,7 +48,7 @@ def _select_rows(app, marker, rows, *, cells=()):
 
 def test_single_database_navigation_accepts_old_browser_sessions():
     assert [page for page in navigation.WORKSPACE_PAGES if page[2] in {"Database", "Data Browser"}] == [
-        ("Data browser", ":material/folder_copy:", "Data Browser")]
+        ("Data Browser", ":material/folder_copy:", "Data Browser")]
     assert any(page[2] == "Datasets" for page in navigation.WORKSPACE_PAGES)
     app = AppTest.from_string("import streamlit as st\n"
         "st.session_state.setdefault('page','Database')\n"
@@ -225,15 +225,24 @@ def test_collection_removal_confirmation_is_bound_to_the_exact_selection(databas
 
 
 def test_selected_molecules_keep_export_and_tool_reuse(database, monkeypatch):
+    from mn_molecular_design_studio import tool_presets_ui
+    monkeypatch.setattr(tool_presets_ui, "current_preset", lambda actor: {"nodes": ["compound_set_input"]})
+    monkeypatch.setattr(tool_presets_ui, "tile_rows", lambda preset: ([{"display_title": "AutoDock Vina", "workflow_ids": ["ligand.docking.vina"]}], 1))
+    projects = [{"id": "p", "name": "Course"}]
     saved = _library(database)
     entries = [{"result": {"molecule_id": molecule_id}} for molecule_id in saved["molecule_ids"]]
     app = AppTest.from_string("from pathlib import Path\n"
         "from mn_molecular_design_studio.data_browser import ReadOnlyLibrary\n"
         "from mn_molecular_design_studio.database_actions_ui import render_selection_actions\n"
-        f"render_selection_actions(ReadOnlyLibrary(Path({str(database.root)!r})), {USER!r}, [], {entries!r})").run()
+        f"render_selection_actions(ReadOnlyLibrary(Path({str(database.root)!r})), {USER!r}, {projects!r}, {entries!r})").run()
     app.button(key="data-browser-selection-actions").click().run()
     assert not app.exception
-    assert app.selectbox(key="database-use-tool").options[:3] == ["AutoDock Vina", "GNINA", "Uni-Dock Pro"]
+    assert app.selectbox(key="database-use-tool").options == ["AutoDock Vina"]
+    assert app.selectbox(key="database-use-project").value == "p"
+    control = app.segmented_control(key="database-destination")
+    assert control.options == ["Run a tool", "Build a pipeline", "Save as dataset"]
+    control.set_value("pipeline").run()
+    assert app.selectbox(key="database-use-pipeline").options == ["Compounds · SMILES"]
     app.button(key="data-browser-molecule-export-prepare").click().run()
     assert not app.exception
     assert any(item.label == "Download CSV" for item in app.get("download_button"))

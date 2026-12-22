@@ -1,7 +1,8 @@
 """Continue from a reviewed result, shortlist or saved comparison."""
 import streamlit as st
 
-from . import dataset_handoff_ui, result_continuation as continuation, tool_presets_ui
+from . import dataset_handoff_ui, result_continuation as continuation, selection_ui, tool_presets_ui
+from .selection_destinations import Routes
 from .database_actions_ui import ERRORS
 
 
@@ -14,10 +15,12 @@ def _methods(plan, user):
 def _summary(plan, title, labels):
     count = len(plan.entries)
     molecules = len({entry.molecule for entry in plan.entries})
-    st.subheader(f"{title} · {count:,} {'record' if count == 1 else 'records'}")
-    st.caption(f"{plan.source.label} · {molecules:,} distinct "
-               f"{'molecule' if molecules == 1 else 'molecules'} · {plan.structures:,} saved "
-               f"{'structure' if plan.structures == 1 else 'structures'}")
+    selection_ui.summary(f"My Results · {plan.source.label} · {title}",
+        f"{count:,} {'record' if count == 1 else 'records'} · {molecules:,} distinct "
+        f"{'molecule' if molecules == 1 else 'molecules'} · {plan.structures:,} saved "
+        f"{'structure' if plan.structures == 1 else 'structures'}")
+    if getattr(plan, "analyses", None) or getattr(plan, "attached", 0):
+        st.caption("Linked analyses stay with their source. Use Save to Data Browser to collect their measurements.")
     field = {"pose": "Score row", "ranking": "Final rank"}.get(plan.source.kind, "Model")
     with st.expander("Review selected records"):
         st.dataframe([{"Record": label, "Source ID": str(e.identity[0]),
@@ -26,11 +29,9 @@ def _summary(plan, title, labels):
                       for label, e in zip(labels, plan.entries)], hide_index=True, width="stretch")
 
 
-def _analysis(plan, user, title, labels):
+def _analysis(plan, methods, title, labels):
     from .results_followup_ui import open_followup
 
-    _, methods = _methods(plan, user)
-    st.write("Analyze these records")
     st.caption("Keep each selected record and its source job. Review the method before queuing a new job.")
     workflow = st.selectbox("Analysis method", list(methods), format_func=methods.get,
                             key="continue-method-" + plan.revision)
@@ -39,24 +40,58 @@ def _analysis(plan, user, title, labels):
                                         "workflow": workflow, "title": title, "labels": labels})
 
 
-@st.dialog("Continue with selected results", width="large")
+def _routes(plan, menu, amounts, *, source_available=True):
+    tools, nodes = menu.collection(amounts, source_receptor="small_molecule" in amounts)
+    if "small_molecule" in amounts and "small_molecule" not in nodes:
+        nodes = {}
+    methods, reason = {}, ""
+    if plan.project and not source_available:
+        reason = "The source project is no longer available for new analyses."
+    elif plan.project:
+        try:
+            _, methods = continuation.analysis(plan, menu.workflows)
+        except ERRORS as exc:
+            reason = str(exc)
+    else:
+        reason = "Choose a completed project job to analyse its records."
+    return Routes(tools, nodes, methods), reason
+
+
+@st.dialog("Use selected data", width="large")
 def dialog(plan, title, labels):
+    from . import result_input_dataset
+
     user = st.session_state.get("_molecular_database_user") or {}
     if not dataset_handoff_ui.writable():
         st.warning("Open your writable Studio workspace to continue.")
         return
     _summary(plan, title, labels)
     _keep(plan, user)
-    options = ["Tool", "Pipeline"]
-    if plan.source.kind != "ranking" and plan.project:
-        options.insert(0, "Analysis")
-    destination = st.segmented_control("Continue in", options, default=options[0], required=True,
-                                       key="continue-destination-" + plan.revision)
     try:
-        if destination == "Analysis":
-            _analysis(plan, user, title, labels)
-        else:
-            _prepare(plan, user, pipeline=destination == "Pipeline")
+        menu = selection_ui.menu(tool_presets_ui.current_preset(user))
+        amounts = result_input_dataset.counts(plan)
+        projects = _projects(user)
+        source = next((p["name"] for p in projects if p["id"] == plan.project), None)
+        routes, reason = _routes(plan, menu, amounts, source_available=source is not None)
+        pose_methods = []
+        if plan.source.kind == "pose" and source and "run_source" in menu.nodes:
+            from . import pipeline_graph, run_graph
+            pose_methods = [kind for kind in pipeline_graph.NODE_CATALOG
+                            if kind in menu.nodes and run_graph.compatible_docking_pose_analysis(kind)]
+            if pose_methods and not routes.pipelines:
+                routes = Routes(routes.tools, {"pose": "run_source"}, routes.analyses)
+        destination = selection_ui.destination(routes, "continue-destination-" + plan.revision,
+            save=bool(amounts), project=bool(projects), analysis_reason=reason, prefer_analysis=True)
+        if destination == "analysis":
+            st.caption("Project · " + source)
+            _analysis(plan, routes.analyses, title, labels)
+        elif destination:
+            if destination == "pipeline" and pose_methods:
+                if ("pose" in routes.pipelines or st.radio("Start from", ["Compounds and receptor", "Saved poses"],
+                                                            horizontal=True) == "Saved poses"):
+                    _pose_pipeline(plan, user, menu.nodes, pose_methods)
+                    return
+            _prepare(plan, user, destination, projects, amounts, routes)
     except ERRORS as exc:
         st.info(str(exc))
 
@@ -87,17 +122,18 @@ def analyze(selection, user, workflow_schema, submit):
         st.warning(f"Could not continue with this analysis. {exc}")
 
 
-def _project(plan, user):
+def _projects(user):
     from . import auth, workspace
-    from .database_ui import _projects
     from .project_lifecycle import project_writable
 
     allowed = set(auth.accessible_project_ids(user))
-    projects = [p for p in workspace.load_organization().get("projects", []) if project_writable(p)
-                and (user.get("role") == "admin" or p["id"] in allowed)]
-    if not projects:
-        st.info("Create or join a project before opening these inputs.")
-        return None
+    return [p for p in workspace.load_organization().get("projects", []) if project_writable(p)
+            and (user.get("role") == "admin" or p["id"] in allowed)]
+
+
+def _project(plan, user, projects):
+    from . import auth, workspace
+    from .database_ui import _projects
     if len(projects) == 1:
         st.caption("Project · " + projects[0]["name"])
         project = projects[0]["id"]
@@ -108,22 +144,12 @@ def _project(plan, user):
     return workspace.validate_project_id(project)
 
 
-def _prepare(plan, user, *, pipeline):
+def _prepare(plan, user, destination, projects, amounts, routes):
     from . import dataset_picker, navigation, result_input_dataset as inputs
 
-    preset = tool_presets_ui.current_preset(user)
-    if (pipeline and plan.source.kind == "pose" and plan.project
-            and (preset is None or "run_source" in preset["nodes"])):
-        mode = st.radio("Start from", ["Compounds and receptor", "Saved poses"], horizontal=True)
-        if mode == "Saved poses":
-            _pose_pipeline(plan, user, preset)
-            return
-    project = _project(plan, user)
-    if not project:
-        return
-    amounts = inputs.counts(plan)
-    if not amounts:
-        st.info("This selection has no inputs supported by the dataset picker.")
+    saving = destination == "save"
+    project = "" if saving else _project(plan, user, projects)
+    if not saving and not project:
         return
     source_receptor = "small_molecule" in amounts and "structure" in amounts
     if "small_molecule" in amounts:
@@ -147,7 +173,8 @@ def _prepare(plan, user, *, pipeline):
             st.caption("Create a private dataset to choose inputs. You can reuse it in Datasets. No job starts.")
         name = st.text_input("Private dataset name", value=f"{plan.source.label} · {len(plan.entries)} selected",
                              key="result-input-name-" + key, max_chars=250)
-        if not st.button("Prepare inputs", type="primary", disabled=not name.strip(), key="prepare-inputs-" + key):
+        if not st.button("Save dataset" if saving else "Prepare inputs", type="primary",
+                         disabled=not name.strip(), key="prepare-inputs-" + key):
             return
         with st.spinner("Verifying and preparing the selected inputs…"):
             saved[key] = inputs.create(database, user, plan, name.strip(),
@@ -165,23 +192,20 @@ def _prepare(plan, user, *, pipeline):
         if st.button("View dataset", icon=":material/folder_open:"):
             navigation.open_datasets(st.session_state, project_id=project, group_id=group["id"])
             st.rerun(scope="app")
-    if pipeline:
-        dataset_handoff_ui._pipeline(database, user, project, group, choices, preset, from_results=True)
+    if destination == "pipeline":
+        dataset_handoff_ui._pipeline(database, user, project, group, choices, routes.pipelines, from_results=True)
+    elif destination == "tool":
+        dataset_handoff_ui._tool(database, user, project, group, choices, routes.tools, source_receptor=source_receptor)
     else:
-        dataset_handoff_ui._tool(database, user, project, group, choices, preset, source_receptor=source_receptor)
+        st.success("Saved privately in Datasets → From results.")
 
 
-def _pose_pipeline(plan, user, preset):
-    from . import pipeline_graph, run_graph
+def _pose_pipeline(plan, user, visible, methods):
+    from . import pipeline_graph
 
     count = len(plan.entries)
     st.caption("Keep the saved positions in the source project. No dataset is created.")
     nodes = pipeline_graph.NODE_CATALOG
-    visible = preset["nodes"] if preset else nodes
-    methods = [kind for kind in nodes if kind in visible and run_graph.compatible_docking_pose_analysis(kind)]
-    if not methods:
-        st.info("Your tool menu has no analysis steps for saved poses.")
-        return
     method = None
     if "results" in visible:
         method = st.selectbox("First analysis (optional)", methods, index=None, placeholder="Start with the input only",
@@ -220,13 +244,13 @@ def _keep(plan, user):
 
     if len(plan.entries) > 1000:
         return
-    with st.popover("Save for later", icon=":material/bookmark_add:"):
-        st.caption("Only you can reopen these records in Use results → Saved selections. "
+    with st.popover("Save shortlist", icon=":material/bookmark_add:"):
+        st.caption("Only you can reopen these records in Use results → My shortlists. "
                    "Keep the original workstation online to use them elsewhere. "
                    "Saving the same selection again updates its name.")
         with st.form("save-records-" + plan.revision, enter_to_submit=False):
-            name = st.text_input("Selection name", max_chars=80, placeholder="Name these records")
-            save = st.form_submit_button("Save selection", type="primary")
+            name = st.text_input("Shortlist name", max_chars=80, placeholder="Name these records")
+            save = st.form_submit_button("Save private shortlist", type="primary")
         if save:
             if not name.strip():
                 st.info("Enter a name for your selection.")
@@ -237,7 +261,7 @@ def _keep(plan, user):
                 st.warning("Could not save this selection. Refresh the results and check workstation access.")
             else:
                 st.session_state.pop("loaded-result-selections", None)
-                st.success("Saved privately. Find it in Use results → Saved selections.")
+                st.success("Saved privately. Find it in Use results → My shortlists.")
 
 
 def saved_controls(reference, run_dir=None, *, job=None):
@@ -252,9 +276,9 @@ def saved_controls(reference, run_dir=None, *, job=None):
     token = st.session_state.get("studio-session-token")
     scope = (user["id"], reference, job)
     loaded, items = st.session_state.get("loaded-result-selections", (None, []))
-    if st.button("Saved selections", key="saved-records-" + reference, icon=":material/bookmarks:"):
+    if st.button("My shortlists", key="saved-records-" + reference, icon=":material/bookmarks:"):
         try:
-            with st.spinner("Checking saved selections…"):
+            with st.spinner("Checking shortlists…"):
                 items = result_selections.access(run_dir, job, user, token)
         except ERRORS:
             st.warning("Could not load your selections. Check the original job and workstation access.")
@@ -265,7 +289,7 @@ def saved_controls(reference, run_dir=None, *, job=None):
     if loaded != scope:
         return
     if not items:
-        st.caption("No saved selections for this job. Choose records and use Continue with… → Save for later.")
+        st.caption("No shortlists for this job. Choose records, then select Use selected data → Save shortlist.")
         return
     with st.container(border=True):
         by_id = {i["id"]: i for i in items}
@@ -275,14 +299,14 @@ def saved_controls(reference, run_dir=None, *, job=None):
             noun = "record" if item["count"] == 1 else "records"
             return f"{item['name']} · {item['count']:,} {noun} · {item['created'][:10]}"
 
-        chosen = st.selectbox("Your saved selections", list(by_id), format_func=label,
+        chosen = st.selectbox("Your shortlists", list(by_id), format_func=label,
                               key="selected-records-" + reference)
-        st.caption("Private to you · Select Saved selections again to refresh this list.")
+        st.caption("Private to you · Select My shortlists again to refresh this list.")
         with st.container(horizontal=True):
-            open_selection = st.button("Open selection", icon=":material/arrow_forward:", type="primary")
+            open_selection = st.button("Open shortlist", icon=":material/arrow_forward:", type="primary")
             with st.popover("Forget…"):
-                st.write("Remove this private selection? The job and any prepared datasets stay unchanged.")
-                forget = st.button("Forget selection")
+                st.write("Remove this private shortlist? The job and any prepared datasets stay unchanged.")
+                forget = st.button("Forget shortlist")
         if not (open_selection or forget):
             return
         try:
@@ -294,4 +318,4 @@ def saved_controls(reference, run_dir=None, *, job=None):
         if forget:
             st.session_state["loaded-result-selections"] = (scope, [i for i in items if i["id"] != chosen])
             st.rerun()
-        dialog(plan, "Saved selection", [e.record["name"] for e in plan.entries])
+        dialog(plan, "Private shortlist", [e.record["name"] for e in plan.entries])

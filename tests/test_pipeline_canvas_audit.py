@@ -254,7 +254,8 @@ def test_saved_database_selection_is_frozen_only_when_creating_the_draft(monkeyp
 
     snapshots = []
 
-    def freeze(database, user, ids, project_id, *, memberships):
+    def freeze(database, user, ids, project_id, *, memberships, structures):
+        assert structures == {"saved-entry": "s1"}
         snapshots.append((user["id"], ids, project_id))
         assert memberships == {"saved-entry": "dataset-1"}
         return tmp_path / "selection"
@@ -267,6 +268,8 @@ def test_saved_database_selection_is_frozen_only_when_creating_the_draft(monkeyp
         return []
 
     monkeypatch.setattr(dataset_picker, "choose", choose)
+    monkeypatch.setattr(database_selections, "selected_members", lambda *args: [
+        {"id": "saved-entry", "structures": [{"id": "s1", "format": "pdb"}]}])
     monkeypatch.setattr(database_selections, "freeze_protein_selection", freeze)
     monkeypatch.setattr(design_capabilities_ui, "_matrix", lambda **_: {"choose": ["sequence_qc", None]})
     app = AppTest.from_string("""

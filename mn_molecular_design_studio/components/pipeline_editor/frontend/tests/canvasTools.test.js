@@ -280,3 +280,12 @@ test('compact guidance uses the next actionable problem before offering review',
   assert.equal(guidedHint([node],[],new Map(),[],false).action,'steps');
   assert.equal(guidedHint([node],[],new Map(),[],true).action,'review');
 });
+
+test('the next step opens the source port, never the settings of a valid input',async()=>{
+  const {guidedHint}=await import('../src/canvasTools.js');
+  const next={id:'a',label:'Target',port:'target'};
+  const nodes=[{id:'a',data:{label:'Target'}}];
+  const action=guidedHint(nodes,[],new Map(),[],false,next);
+  assert.deepEqual([action.action,action.id,action.port],['append','a','target']);
+  assert.equal(guidedHint(nodes,[],new Map([['a',['Check settings']]]),[],false,next).action,'configure');
+});

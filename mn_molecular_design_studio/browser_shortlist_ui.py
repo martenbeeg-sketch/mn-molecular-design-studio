@@ -291,7 +291,7 @@ def render(database, user, filters, items, groups, projects=()):
             st.button(f"Uncheck {len(checked):,}", key="browser-shortlist-uncheck", type="tertiary",
                       on_click=st.session_state.update, args=({"browser-shortlist-checked": []},))
         selected = checked or list(matches)
-        browser_shortlist_reuse.action(database, user, filters, items, matches, selected, bool(checked))
+        browser_shortlist_reuse.action(database, user, filters, items, matches, selected, bool(checked), projects)
         with st.popover("Save checked" if checked else "Save shortlist", icon=":material/bookmark_add:", disabled=not matches):
             unit = "item" if len(selected) == 1 else "items"
             st.caption(f"Save {len(selected):,} {'checked' if checked else 'matching'} {unit} under a new name.")

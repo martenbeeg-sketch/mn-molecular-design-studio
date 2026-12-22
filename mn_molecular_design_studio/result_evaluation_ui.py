@@ -352,7 +352,10 @@ def _save(user, source, key, fields, numeric, size, rules, match_any, matches, r
                             key=key + "-note", max_chars=500, height=70)
         submit = st.form_submit_button("Save privately", type="primary")
     if submit:
-        item = store.save(user, source, name, rules, match_any, fields, numeric, size=size,
+        job = st.session_state.get("result-review-job", {})
+        job_key = job.get("key") if (st.session_state.get("page") == "Job details" and
+            job.get("reference") == st.session_state.get("selected-job-reference") and job.get("user") == user) else None
+        item = store.save(user, source, name, rules, match_any, fields, numeric, size=size, job_key=job_key,
                           matches=matches, decisions=review.decisions, choice=choice, note=note)
         st.session_state[key + "-open"] = item.name
         st.rerun()

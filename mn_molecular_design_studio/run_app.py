@@ -23,6 +23,8 @@ from urllib.request import Request, urlopen
 import pandas as pd
 import streamlit as st
 
+from mn_molecular_design_studio import workspace_controls as controls_ui
+
 from mn_molecular_design_studio.dataset_structure_input import register_example, select_dataset_files
 from mn_molecular_design_studio.module_refresh import reload_on_change
 
@@ -305,7 +307,7 @@ def _cancel_current_user_job(reference: str, *, reason: str) -> dict:
 if "page" not in st.session_state:
     st.session_state["page"] = "Projects"
 
-# Same-tab View links in My results pass the job reference through the query
+# Same-tab View links in My Results pass the job reference through the query
 # string. Consume it once so the detail view is selected without opening a tab.
 requested_job = st.query_params.get("job_ref")
 if requested_job:
@@ -320,7 +322,32 @@ else:
         st.session_state["page"] = "Pipelines"
         st.session_state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = pipeline_link[1]
 
-from mn_molecular_design_studio.navigation import open_tools, render_workspace_navigation
+def _studio_projects(*, include_archived=False) -> list[dict]:
+    from mn_molecular_design_studio.project_lifecycle import project_writable
+    organization = load_organization(STUDIO_WORKSPACE)
+    projects = organization.get("projects")
+    if not isinstance(projects, list):
+        return []
+    visible_ids = set(accessible_project_ids(CURRENT_USER))
+    return sorted(
+        [
+            project for project in projects
+            if isinstance(project, dict)
+            and project.get("id")
+            and project.get("name")
+            and not project.get("deleted_at")
+            and (include_archived or project_writable(project))
+            and (CURRENT_USER.get("role") == "admin" or str(project.get("id")) in visible_ids)
+        ],
+        key=lambda project: str(project.get("name", "")).casefold(),
+    )
+
+
+from mn_molecular_design_studio import project_context
+from mn_molecular_design_studio.navigation import (
+    open_tools, render_workspace_navigation, render_source_return, restore_scroll, track_workspace,
+)
+track_workspace(st.session_state, CURRENT_USER)
 from mn_molecular_design_studio import tool_presets_ui
 
 with st.sidebar:
@@ -342,6 +369,7 @@ with st.sidebar:
         st.rerun()
     st.divider()
 
+    project_context.render(CURRENT_USER, _studio_projects())
     render_workspace_navigation(CURRENT_USER, development=is_development_mode())
 
     if CURRENT_USER.get("role") == "admin":
@@ -393,27 +421,6 @@ def _parameter_widget(parameter: dict, *, workflow_id: str, group: str):
                                  key=widget_key, standalone=True)
 
 
-def _studio_projects(*, include_archived=False) -> list[dict]:
-    from mn_molecular_design_studio.project_lifecycle import project_writable
-    organization = load_organization(STUDIO_WORKSPACE)
-    projects = organization.get("projects")
-    if not isinstance(projects, list):
-        return []
-    visible_ids = set(accessible_project_ids(CURRENT_USER))
-    return sorted(
-        [
-            project for project in projects
-            if isinstance(project, dict)
-            and project.get("id")
-            and project.get("name")
-            and not project.get("deleted_at")
-            and (include_archived or project_writable(project))
-            and (CURRENT_USER.get("role") == "admin" or str(project.get("id")) in visible_ids)
-        ],
-        key=lambda project: str(project.get("name", "")).casefold(),
-    )
-
-
 def _render_project_selector(
     key_prefix: str,
     *,
@@ -425,6 +432,10 @@ def _render_project_selector(
     project_ids = ["", *[str(project["id"]) for project in projects]]
     key = f"{key_prefix}-project-id"
     pending = st.session_state.get("project-pending-selection", {})
+    use_workspace = label == "Project" and st.session_state.get("page") in {
+        "Workflow setup", "Pipelines", "Results follow-up", "Complex Analysis"}
+    if use_workspace:
+        project_context.default_project(st.session_state, key, project_ids)
     if st.session_state.get("page") == "Workflow setup" and allow_create:
         context = st.session_state.pop("tool-project-default", None)
         if context:
@@ -446,6 +457,12 @@ def _render_project_selector(
     else:
         project_col = st.container()
         add_col = None
+    def choose_project():
+        if use_workspace:
+            project_context.request(st.session_state, st.session_state.get(key))
+            st.session_state.pop("tools-project", None)
+            st.session_state.pop("project-origin", None)
+
     selected = project_col.selectbox(
         f"{label} *",
         project_ids,
@@ -454,6 +471,7 @@ def _render_project_selector(
              for project in projects if project["id"] == value), "Unknown project"
         ),
         key=key,
+        on_change=choose_project,
         help="Every job must belong to a project. Select an existing project or create one.",
         persist_state="session",
     )
@@ -461,6 +479,8 @@ def _render_project_selector(
         _render_project_dialog(key)
     if not projects:
         project_col.caption("Create a project before submitting or importing a job.")
+    elif selected and use_workspace and st.session_state.get("page") == "Workflow setup":
+        st.caption("When you submit, project members can see the run and its included inputs.")
     return selected or None
 
 
@@ -2484,7 +2504,8 @@ def _render_validation_acceptance_setup() -> None:
 
 
 def _render_workflow_setup() -> None:
-    if st.button("Back to Tools", icon=":material/arrow_back:", key="back-to-all-tools", type="tertiary"):
+    if not source_return and st.button("Back to Tools", icon=":material/arrow_back:",
+                                      key="back-to-all-tools", type="tertiary"):
         open_tools(st.session_state)
         st.rerun()
     group_id = st.session_state.get("selected_workflow_group")
@@ -2744,6 +2765,8 @@ def _render_workflow_setup() -> None:
 
     analysis_source_workflow = workflow_id in ANALYSIS_SOURCE_WORKFLOWS
     source_jobs: list[dict] = []
+    source_count = None
+    source_placement = ""
     selected_source_job: str | None = None
     selected_source_analysis_profile: dict | None = None
     selected_source_candidate_ids: list[str] | None = None
@@ -2793,12 +2816,15 @@ def _render_workflow_setup() -> None:
                 None,
             )
             selected_row = (selected_source or {}).get("row") or {}
+            source_count = selected_row.get("candidate_count")
             if selected_row.get("_run_sources"):
+                source_placement = "Each part runs where its source files are stored"
                 st.caption("Each workstation processes the files it owns. The analysis is saved with the run.")
             elif selected_source_job.startswith("cluster:") or str(selected_row.get("run_dir") or "").startswith("cluster://"):
                 owner_name = cluster_config.display_name(
                     selected_row.get("node_name") or selected_row.get("node_id") or "the owning workstation"
                 )
+                source_placement = "Source workstation · " + owner_name
                 st.info(
                     f"This source run's files are stored on {owner_name}. The analysis will be scheduled on that workstation, "
                     "so PAE matrices, MD trajectories, and other source-run artifacts are read in place. "
@@ -2943,11 +2969,13 @@ def _render_workflow_setup() -> None:
                     missing.append("valid analysis settings")
                 if workflow_id == "analysis.pharmit_pose_match" and raw_values.get("pharmacophore_query") is None:
                     missing.append("Pharmit query")
-                render_request_summary(parameters=raw_values, priority=prioritize_job, missing=missing)
+                render_request_summary(parameters={**raw_values, "source_job": selected_source_job,
+                    "candidate_ids": selected_source_candidate_ids or source_count}, priority=prioritize_job,
+                    missing=missing, placement=source_placement)
                 submitted = st.button("Run workflow", type="primary", key=f"workflow-run-{workflow_id}",
                                       use_container_width=True, disabled=bool(missing))
             else:
-                render_request_summary(missing=missing)
+                render_request_summary(parameters=raw_values, priority=prioritize_job, missing=missing)
                 submitted = st.form_submit_button("Run workflow", type="primary", use_container_width=True,
                                                   disabled=bool(missing))
 
@@ -3168,7 +3196,7 @@ def _render_multi_engine_campaign() -> None:
             job_reference = result.get("job_code") or result.get("run_id")
             st.session_state["pipeline-last-submission"] = job_reference
             st.success(f"Pipeline queued · Job {job_reference}")
-            st.caption("Track engine progress and open the combined candidate set in My results and Database.")
+            st.caption("Track engine progress and open the combined candidate set in My Results and Data Browser.")
         except (AutomationError, OSError, TypeError, ValueError) as exc:
             st.error(f"Could not start the pipeline: {exc}")
 
@@ -3329,20 +3357,24 @@ def _render_runs() -> None:
             submit=_post_local_api,
         )
         return
-    header = st.container(horizontal=True, vertical_alignment="center")
-    header.title("My results")
+    header = controls_ui.header("results-header")
+    controls_ui.title(header, "My Results")
     if message := st.session_state.pop("results-flash", None):
         st.success(message)
     for error in st.session_state.pop("results-action-errors", []):
         st.error(error)
     view = results_view(header, "results")
     try:
-        facets = job_list_facets()
+        with st.spinner("Loading available results…"):
+            facets = job_list_facets()
     except Exception as exc:
         st.error(f"Could not load jobs: {exc}")
         return
 
-    if header.button("Refresh", icon=":material/refresh:", help="Refresh job list", key="results-refresh"):
+    actions = controls_ui.actions(header)
+    with actions:
+        controls_ui.compact(CURRENT_USER)
+    if controls_ui.refresh("results-refresh", "your results", panel=actions):
         st.session_state.pop("results-export-data", None)
         st.session_state.pop("results-export-count", None)
     query, project_col, filters, chosen_tools, exact, _, sort_by, producers = listing_controls(
@@ -3442,7 +3474,8 @@ def _render_runs() -> None:
         if facets["tools"]:
             st.info("No matching runs. Try another status or clear the filters.")
         else:
-            st.info("No jobs yet. Choose a workflow from All tools to get started.")
+            from mn_molecular_design_studio.getting_started_ui import empty_results
+            empty_results()
         return
 
     project_names = {str(project["id"]): str(project["name"]) for project in projects}
@@ -5848,8 +5881,8 @@ def _show_pipeline_computer_details(step_label: str, workers: list[dict]) -> Non
 def _render_job_details() -> None:
     reference = str(st.session_state.get("selected-job-reference") or "")
     if not reference:
-        st.info("Choose a job from My results to open its saved outputs.")
-        if st.button("Back to My results", key="job-details-empty-back"):
+        st.info("Choose a job from My Results to open its saved outputs.")
+        if st.button("Back to My Results", key="job-details-empty-back"):
             st.session_state["page"] = "My runs"
             st.rerun()
         return
@@ -5857,7 +5890,7 @@ def _render_job_details() -> None:
     return_link = st.session_state.get("pipeline-step-return") or {}
     parent_reference = return_link.get("parent") if return_link.get("child") == reference else None
     navigation = st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center")
-    back_label = "← Back to pipeline run" if parent_reference else "← Back to My results"
+    back_label = "← Back to pipeline run" if parent_reference else "← Back to My Results"
     if navigation.button(back_label, key="job-details-back", type="tertiary"):
         if parent_reference:
             st.session_state["selected-job-reference"] = parent_reference
@@ -5918,8 +5951,11 @@ def _render_job_details() -> None:
                    context=(("Status", str(job.get("status", "unknown")).replace("_", " ").title()),
                             ("Time elapsed", _job_elapsed_label(job)), ("Project", project_name)))
     failure = job_failure_reason(job.get("status"), metadata, result)
-    tool_presets_ui.result_guide(job.get("status"), failure)
+    tool_presets_ui.result_guide(job.get("status"), failure, reference=reference, job=job, metadata=metadata,
+                                 project=project_id, user=CURRENT_USER, pipeline=is_pipeline)
     from mn_molecular_design_studio import result_workspace_ui as workspace_ui
+    from mn_molecular_design_studio.result_links_ui import storage
+    storage(reference, job, CURRENT_USER, root=run_dir, owner=metadata.get("studio_owner_id"), project=project_id)
     campaign_context = details.get("distributed_campaign_context")
     from mn_molecular_design_studio.distributed_campaign_controls_ui import render_campaign_lifecycle_controls
     render_campaign_lifecycle_controls(
@@ -6017,9 +6053,6 @@ def _render_job_details() -> None:
             if resubmit_reason:
                 st.caption(resubmit_reason)
         st.subheader("Compare or save results")
-        from mn_molecular_design_studio.result_registration_ui import saved_groups
-
-        saved_groups(run_dir, CURRENT_USER)
         render_run_comparison(run_dir, CURRENT_USER, str(project_id or ""))
         render_run_database_actions(run_dir, CURRENT_USER, _studio_projects())
         return
@@ -6633,7 +6666,7 @@ def _render_job_details() -> None:
                 render_step_highlights(reference, job, saved_graph, execution)
             elif workspace_ui.needs_report(run_summary, job.get("status")):
                 workspace_ui.recorded_report(reference, run_summary, result_metrics,
-                                             (path.name for _, path in artifact_paths))
+                                             (path.name for _, path in artifact_paths), recovery=bool(failure))
             elif "candidates" in run_summary.profile.outputs:
                 st.caption("No candidate table was recorded. Open Files to see the saved outputs.")
 
@@ -7891,7 +7924,8 @@ def _local_create_account() -> None:
 
 
 def _render_account() -> None:
-    st.title("Account")
+    with controls_ui.header("account-header"):
+        controls_ui.title(st, "Account")
     st.write(f"Signed in as **{CURRENT_USER['display_name']}** (`{CURRENT_USER['username']}`)")
     if is_development_mode():
         st.info("Development mode uses a temporary local admin identity. Switch to production mode to test real accounts and password changes.")
@@ -8042,6 +8076,7 @@ def _catalog_settings(settings):
 
 
 page = st.session_state["page"]
+project_context.apply_scope(st.session_state, page)
 if page != "Workflow setup":
     st.session_state.pop("tool-project-default", None)
 if page not in ("All tools", "Workflow setup"):
@@ -8053,7 +8088,8 @@ elif page in {"Database", "Data Browser", "Datasets"}:
 else:
     render_page_layout()
 
-if st.session_state.get("project-origin"):
+source_return = render_source_return(CURRENT_USER)
+if not source_return and st.session_state.get("project-origin"):
     if page in {"All tools", "Workflow setup", "My runs", "Job details", "Results follow-up",
                 "Data Browser", "Datasets", "Pipelines"}:
         from mn_molecular_design_studio.navigation import render_project_return
@@ -8116,3 +8152,5 @@ def _maintain_browser_home():
 
 
 _maintain_browser_home()
+
+restore_scroll(CURRENT_USER)

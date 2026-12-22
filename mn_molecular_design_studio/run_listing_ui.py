@@ -5,6 +5,8 @@ import hashlib
 
 import streamlit as st
 
+from mn_molecular_design_studio import workspace_controls as controls_ui
+
 
 def clear_filters(*, cluster=False):
     prefix = "cluster-results" if cluster else "results"
@@ -142,20 +144,16 @@ def listing_controls(prefix, status_options, tools, producers, *, machines=None)
     family_key = prefix + "-family"
     if st.session_state.get(family_key) and st.session_state[family_key] not in families:
         st.session_state[family_key] = ""
-    bar = st.container(horizontal=True, vertical_alignment="center")
-    query = bar.text_input(
-        "Search runs" if cluster else "Search jobs", placeholder="Name, tool or ID",
-        key=prefix + ("-query" if cluster else "-search"), label_visibility="collapsed",
-        persist_state="session", icon=":material/search:",
-    ).strip().casefold()
+    bar = st.container(horizontal=True, vertical_alignment="center", gap="small", key=prefix + "-filters-bar")
+    query = controls_ui.search("Search runs" if cluster else "Search jobs", "Name, tool or ID",
+                               prefix + ("-query" if cluster else "-search"), panel=bar).casefold()
     project = bar.container()
     family = bar.selectbox(
         "Result type", ["", *sorted(families)], format_func=lambda label: label or "All result types",
         key=family_key, label_visibility="collapsed", persist_state="session",
     )
     number = sum(bool(st.session_state.get(k)) for k in (status_key, tool_key, machine_key))
-    label = f"Filters ({number})" if number else "Filters"
-    filters = bar.popover(label, icon=":material/tune:")
+    filters = controls_ui.filters(number, panel=bar)
     labels = {key: display_tool_label({"tool": key}) for key in tools}
     selected_tools = filters.multiselect("Tool", sorted(tools, key=lambda t: labels[t].casefold()),
                                          format_func=labels.get, key=tool_key, placeholder="All tools",

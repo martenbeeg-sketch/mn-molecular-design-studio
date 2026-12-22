@@ -39,7 +39,20 @@ def _open_source(group_id):
 def _source_results(database, user, projects, group):
     from mn_molecular_design_studio.database_actions_ui import ERRORS
 
-    references = datasets.registration(group).get("result_sources")
+    registration = datasets.registration(group)
+    if key := registration.get("source_job"):
+        if st.button("Back to source result", key="dataset-source-job-" + group["id"], icon=":material/history:"):
+            from .cluster.ui import _navigate_to_job_details
+            from .result_links import source_reference
+
+            try:
+                reference = source_reference(database, user, key, st.session_state.get("studio-session-token"))
+            except ERRORS:
+                reference = None
+            if reference:
+                _navigate_to_job_details(reference)
+            st.info("The original calculation is unavailable to this account here. You can still use the dataset.")
+    references = registration.get("result_sources")
     if not isinstance(references, list) or not references:
         return
     panel = st.expander("Source results", key="saved-selection-sources-" + group["id"], on_change="rerun")
@@ -65,7 +78,7 @@ def _source_results(database, user, projects, group):
             st.text(labels[selected])
         if tools := matches[selected]["tools"]:
             st.text("Tools · " + ", ".join(sorted(tools)))
-        st.caption("Open the original collection in Data browser to inspect scores and analyses.")
+        st.caption("Open the original collection in Data Browser to inspect scores and analyses.")
         st.button("Open source collection", key="saved-selection-open-source", icon=":material/folder_open:",
                   on_click=_open_source, args=(matches[selected]["group_id"],))
 
@@ -90,7 +103,7 @@ def render_saved_selections(database, user, projects, *, compact=True):
         groups = datasets.catalog(database, user, source="results",
                                   summary_cache=st.session_state.setdefault("saved-selection-summary-cache", {}))
     except ERRORS as exc:
-        st.error(f"Could not load saved selections. {exc}")
+        st.error(f"Could not load saved datasets. {exc}")
         return
     _checked_group(database, user, groups, "saved")
     if not groups:
@@ -147,11 +160,13 @@ def render_saved_selections(database, user, projects, *, compact=True):
             _show_full_saved()
 
     st.session_state[widget] = st.session_state[selection_key]
-    group_id = st.selectbox("Saved selection", list(lookup), format_func=labels.get, key=widget,
+    group_id = st.selectbox("Saved dataset", list(lookup), format_func=labels.get, key=widget,
                             on_change=choose_group)
     if not matches:
         return
     group = lookup[group_id]
+    from .getting_started_ui import exercise_hint
+    exercise_hint(user, projects, group)
     from . import dataset_handoff_ui
     with st.container(horizontal=True, vertical_alignment="center"):
         dataset_handoff_ui.buttons(database, user, projects, group_id, whole_dataset=True)
@@ -166,11 +181,11 @@ def render_saved_selections(database, user, projects, *, compact=True):
             page, members = _member_page(view, user, "saved-" + scope, dataset_size=group["molecule_count"],
                                          show_full=_show_full_saved, **filters)
         except ERRORS as exc:
-            st.error(f"Could not load selection members. {exc}")
+            st.error(f"Could not load dataset members. {exc}")
             return
         if not members:
             _hidden_checks()
-            st.caption("No molecules match your search." if query else "This selection is empty.")
+            st.caption("No molecules match your search." if query else "This dataset is empty.")
             return
         selected_ids, actions = selectable_page(
             members, compact=compact, key=f"saved-selection-table-{scope}-{page}",

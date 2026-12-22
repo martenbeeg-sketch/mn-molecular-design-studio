@@ -687,9 +687,13 @@ function Editor({args}){
   const missing=missingInputs(nodes,edges,catalog);
   const pending=pendingSteps(nodes,missing,args.readiness||{});
   const generalIssues=nodes.length ? args.general_issues || [] : [];
-  const issueCount=generalIssues.length + Array.from(pending.values()).reduce((sum,list)=>sum+list.length,0);
+  const issueCount=generalIssues.length + nodes.reduce((n,node)=>n+(args.readiness?.[node.id]?.issues?.length||0),0);
+  const next=nodes.find(node=>args.readiness?.[node.id]?.status==='Choose next step' &&
+    !edges.some(edge=>edge.source===node.id));
+  const port=next && portsFor(catalog[next.data.kind],'outputs')[0];
   const guide=compact && !readOnly && !args.shared_template &&
-    guidedHint(nodes,missing,pending,generalIssues,args.review_ready);
+    guidedHint(nodes,missing,pending,generalIssues,args.review_ready,
+      port && {id:next.id,label:next.data.label,port:port.id});
   const previousView=useRef(null);
   const locating=useRef(null);
   const locate=(id,created)=>{
@@ -931,6 +935,7 @@ function Editor({args}){
         <span title={guide.text}>{guide.text}</span>
         <button onClick={()=>{
           if(guide.action==='review')openCanvasDialog('run');
+          else if(guide.action==='append')openBranch(guide.id,guide.port);
           else if(guide.action==='configure')openSettings(guide.id);
           else {showPanel('connections');locate(guide.id || null);}
         }}>{guide.label}</button>

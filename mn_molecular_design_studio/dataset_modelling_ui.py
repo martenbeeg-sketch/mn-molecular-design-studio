@@ -272,7 +272,10 @@ def _preparation_project(user, projects, preferred_projects, key):
         else:
             st.warning("Project created. Refresh the project list to check access before submitting.")
     ids = list(active)
+    from .project_context import current
     preferred = next((project for project in preferred_projects if project in active), None)
+    if current(st.session_state) in active:
+        preferred = current(st.session_state)
     if st.session_state.get(widget) not in active:
         st.session_state.pop(widget, None)
 
@@ -296,6 +299,8 @@ def _preparation_project(user, projects, preferred_projects, key):
                 st.error(f"Could not create project. {exc}")
             else:
                 st.session_state.pop(creating, None)
+                from .project_context import request
+                request(st.session_state, new["id"])
                 st.session_state[widget + "-created"] = new["id"]
                 # Refresh the caller's authorized project list, keeping the open preparation request.
                 st.rerun()

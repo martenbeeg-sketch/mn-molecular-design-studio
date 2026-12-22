@@ -4,6 +4,8 @@ from datetime import datetime
 
 import streamlit as st
 
+from mn_molecular_design_studio import workspace_controls as controls_ui
+
 from . import settings_health
 from .cluster import config
 from .release import release_label
@@ -108,8 +110,9 @@ def _overview(current, api_url, workshop):
 
 def navigation(api_url, workshop):
     current = config.load()
-    st.title("Settings")
-    st.caption(f"Molecular Design Studio · {release_label()}")
+    with controls_ui.header("settings-header"):
+        controls_ui.title(st, "Settings")
+        st.caption(f"Molecular Design Studio · {release_label()}")
     sections = ["Overview", *SECTIONS]
     if st.session_state.get("settings-section") not in sections:
         open_section("Overview")

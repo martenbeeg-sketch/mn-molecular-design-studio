@@ -49,16 +49,16 @@ def compute_summary(parameters, *, priority=False):
     return " · ".join(parts)
 
 
-def render_request_summary(*details, parameters=None, priority=False, missing=()):
-    """Show the current request and the same blockers that disable the Run action."""
-    text = " · ".join(detail for detail in details if detail)
-    compute = compute_summary(parameters or {}, priority=priority)
-    lines = "".join(
-        f'<div><strong>{label}</strong><span>{escape(value)}</span></div>'
-        for label, value in (("Requested", text), ("Compute", compute)) if value
-    )
-    if lines:
-        st.html(f'<div class="studio-request-preview" role="status">{lines}</div>')
+def render_request_summary(*details, parameters=None, priority=False, missing=(), inputs="", placement=""):
+    """Show explicit quantities and the same blockers that disable the Run action."""
+    from . import calculation_ui
+
+    params = parameters or {}
+    detected, work, batches = calculation_ui.request_facts(params)
+    requested = " · ".join(detail for detail in details if detail) or work
+    compute = compute_summary(params, priority=priority)
+    calculation_ui.review(inputs=inputs or detected, work=requested, compute=compute or "Tool defaults",
+                          batches=batches, placement=placement)
     reasons = list(dict.fromkeys(item for item in missing if item))
     if reasons:
         st.caption("Still needed · " + " · ".join(reasons))
@@ -68,7 +68,9 @@ def render_submission_checks(project_id, *requirements, parameters=None, priorit
     """Use one set of requirements for the visible checklist and button state."""
     missing = [] if project_id else ["project"]
     missing.extend(label for label, satisfied in requirements if not satisfied)
-    render_request_summary(parameters=parameters, priority=priority, missing=missing)
+    supplied = [label for label, satisfied in requirements if satisfied and label in {
+        "target structure", "input structure", "sequence", "structure", "input file", "library source"}]
+    render_request_summary(parameters=parameters, priority=priority, missing=missing, inputs=" · ".join(supplied))
     return not missing
 
 

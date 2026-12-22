@@ -87,7 +87,10 @@ def create(database, user, reviewed, name, *, token=None):
         plan = result_continuation.current(reviewed.source, reviewed.revision, user)
     if not counts(plan):
         raise ValueError("This selection has no usable inputs.")
-    group = datasets.create_dataset(database, user, name, from_results=True, extra_records=_records(plan, received))
+    from .result_links import plan_key
+
+    group = datasets.create_dataset(database, user, name, from_results=True, extra_records=_records(plan, received),
+                                    source_job=plan_key(database, plan))
     return group["id"], datasets.source_revision(group), group["updated_at"]
 
 

@@ -10,6 +10,8 @@ from pathlib import Path
 
 import streamlit as st
 
+from mn_molecular_design_studio import workspace_controls as controls_ui
+
 from mn_molecular_design_studio import protein_scope_ui
 from . import browser_home_style, browser_shortlist_ui as shortlist
 from mn_molecular_design_studio.protein_scope import distinguish_rows, methods, row_title
@@ -81,7 +83,7 @@ def _workspace(scope_toolbar=None):
     with controls:
         st.session_state.setdefault("data-browser-layout", "Split")
         layout = st.segmented_control("Workspace", ["Split", "Table", "Structure"],
-            key="data-browser-layout", label_visibility="collapsed", on_change=_change_workspace,
+            key="data-browser-layout", persist_state="session", label_visibility="collapsed", on_change=_change_workspace,
             help="Split shows the table and structure together. Table or Structure gives that pane more room.") or "Split"
     with pin_control:
         st.session_state.setdefault("data-browser-pin-folders", True)
@@ -200,14 +202,14 @@ def _table_controls(database, index, entries, visible, snapshot, signature, page
     automatic = table_profile(rows)
     with st.expander("Table columns & CSV export"):
         st.caption(automatic + " columns · original scores and separately linked post-analysis")
-        preset = st.selectbox("Column preset", COLUMN_PRESETS, key="data-browser-column-preset")
-        details = st.toggle("Show optional BinderScope details", key="data-browser-binderscope-details",
+        preset = st.selectbox("Column preset", COLUMN_PRESETS, key="data-browser-column-preset", persist_state="session")
+        details = st.toggle("Show optional BinderScope details", key="data-browser-binderscope-details", persist_state="session",
             disabled=preset in {"Compact", "All columns"},
             help="Add model, version, confidence, terminal accessibility and target-reference RMSD to activity presets. Compact stays compact; All columns includes everything.") if PREFIX + "Status" in available else False
         columns_key = hashlib.sha256(json.dumps([available, table_profile(rows, preset), details]).encode()).hexdigest()[:16]
         columns = st.multiselect("Visible columns", available, default=[field for field in default_columns(rows, preset, binderscope_details=details) if field in available],
             format_func=column_label,
-            key="data-browser-columns-v4-" + columns_key)
+            key="data-browser-columns-v4-" + columns_key, persist_state="session")
         st.caption("Native scores and inputs belong to each row’s displayed evaluation, not a best-score merge. "
             "Analysis numbers require one completed, verified same-structure evaluation (or the exact MD segment). "
             "Other models, derived structures and repeated evaluations are labelled separately. "
@@ -227,7 +229,7 @@ def _table_controls(database, index, entries, visible, snapshot, signature, page
             st.session_state.pop("data-browser-prepared-csv", None)
             prepared = None
         if st.button("Prepare CSV", key="data-browser-prepare-csv"):
-            with st.spinner("Preparing all matching SQL rows…"):
+            with st.spinner("Preparing matching results…"):
                 selected = evaluation_entries(entries) if export_mode == "All original evaluations" else entries
                 exported = result_table(database, index, selected, cache=cache)
                 if runs:
@@ -506,7 +508,7 @@ def _render_details(database, user, cache, index, entry):
             if not original_results:
                 preserved = admission_measurements(record)
                 if preserved:
-                    st.caption("Generator measurements preserved in SQL admission evidence; these are not a newly reconstructed Evaluation.")
+                    st.caption("These original measurements were saved with the design.")
                     st.dataframe(preserved, hide_index=True, width="stretch", column_order=["Value", "Measurement", "Tool"],
                         column_config={"Value": st.column_config.TextColumn(width="small")})
                 elif record["observations"]:
@@ -514,7 +516,7 @@ def _render_details(database, user, cache, index, entry):
                         st.dataframe([{"Metric": result_field_label(name), "Value": result_value_text(value, summarize_fields=True)}
                             for name, value in observation["metrics"].items()], hide_index=True, width="stretch")
                 else:
-                    st.caption("No original measurements are recorded on this SQL result. Missing values are not zero.")
+                    st.caption("This saved result has no original measurements. A missing value does not mean zero.")
             for original in original_results:
                 label = calculation_label(original)
                 if original["evaluation_id"] != result["evaluation_id"]:
@@ -562,7 +564,7 @@ def _render_details(database, user, cache, index, entry):
                     render_result_details(st, validation)
             if record["observations"]:
                 for observation in record["observations"]:
-                    st.caption(observation["namespace"] + " · parameters and context recorded in SQL")
+                    st.caption(observation["namespace"] + " · saved parameters and context")
                     render_result_details(st, observation["context"])
             elif not validation:
                 st.caption("No calculation parameters are recorded for this saved molecular identity.")
@@ -641,6 +643,15 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                     "data-browser-protein-filter", "data-browser-foldseek-selection",
                     "data-browser-model-choice", "data-browser-recent-pages", "md-browser-controls", "binderscope-browser-preflight"):
             st.session_state.pop(key, None)
+    if "workspace-browser-filter" in st.session_state:
+        pid = st.session_state.pop("workspace-browser-filter")
+        if not destination:
+            from .browser_home_ui import _reset_explorer
+            _reset_explorer()
+            value = "project:" + pid if pid else ""
+            st.session_state["data-browser-home"] = {"project": value}
+            st.session_state["home-project"] = value
+            st.session_state["data-browser-view"] = start_page
     if destination and destination.get("foldseek_members"):
         st.session_state["data-browser-foldseek-selection"] = {
             "project_id": destination["project_id"], "members": destination["foldseek_members"],
@@ -689,11 +700,12 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         if scope_key in VIEWS:
             title.container(key="browser-title-" + scope_key).subheader(VIEWS[scope_key][0])
         else:
-            title.title("Data browser")
+            controls_ui.title(title, "Data Browser")
     from mn_molecular_design_studio.entity_properties_ui import render_notice
     render_notice()
     render_library_notice()
-    with actions.container(horizontal=True, horizontal_alignment="right", gap="small"):
+    with actions.container(horizontal=True, horizontal_alignment="right", vertical_alignment="center", gap="xsmall"):
+        compact = controls_ui.compact(user)
         if st.session_state["data-browser-view"] == "Results" and (
                 st.session_state.get("data-browser-back-stack") or st.session_state.get("data-browser-home-origin")):
             label = "Back to connections" if (st.session_state.get("data-browser-home", {}).get("connections")
@@ -709,7 +721,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         shortlist.heading()
         from .database_actions_ui import render_library_actions
 
-        render_library_actions(database, user, projects, browser_only=True)
+        render_library_actions(database, user, projects, browser_only=True, compact=compact)
     screen_toolbar = scope_toolbar = None
     if in_screen:
         navigation, screen_toolbar = st.container(key="scope-navigation").columns([3, 5], vertical_alignment="center")
@@ -723,8 +735,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     else:
         navigation, project_control = st, None
     mode = navigation.segmented_control("Browse", ["Home", "Results", "Saved selections"],
-        format_func=lambda value: "Explore" if value == "Results" else value,
-        label_visibility="collapsed", required=True, key="data-browser-view", on_change=_resume_explorer)
+        format_func={"Home": "Home", "Results": "Explore", "Saved selections": "Shortlists & datasets"}.get,
+        label_visibility="collapsed", required=True, key="data-browser-view", on_change=_resume_explorer, persist_state="session")
     if mode != "Results" or not st.session_state.get("data-browser-screening"):
         st.session_state.pop("screen-snapshot", None)
     if mode == "Saved selections":
@@ -759,7 +771,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             from .screening_browser_ui import shortcuts
             shortcuts(groups, "", latest_only=False)
         else:
-            st.info("No saved SQL data is available yet. Import reusable inputs in Datasets, or admit passing results from a run.")
+            from .getting_started_ui import empty_browser
+            empty_browser()
         return
     cache = _cache(database)
     if mode in {"Home", "Saved selections"} and not home.get("project") and not st.session_state.get("data-browser-indexed-history"):
@@ -784,7 +797,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                              hide_smoke_test=False, include_related=True, hide_pipeline_batches=True)
         index = cache.get_index(database, user, **index_filters)
     if st.session_state.get("data-browser-indexed-history"):
-        st.info("Historical indexed data is included. Stored does not mean reviewed or passed. Library actions can restore the curated-only view.")
+        st.info("History is included. Some records may be unreviewed. Use Manage to return to saved results only.")
     index["project_names"] = {project["id"]: project["name"] for project in projects}
     index["project_labels"] = project_labels(projects)
     if destination is not None:
@@ -874,13 +887,14 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             ensemble_scope_ui.render(database, user, index, view_inventory("ensemble", index, scientific_inventory(saved)),
                                      scope_toolbar)
             return
+    source_details = st.container()
     layout, left, middle, right = _workspace(scope_toolbar)
     roots = {"projects": "Projects", "targets": "Targets", "ligands": "Compounds", "collections": "Libraries & datasets"}
     roots["campaigns"] = "Experiments"
     if key := st.session_state.get("data-browser-home-root"):
         roots = {key: VIEWS[key][0] if key in VIEWS else "Selected result", **roots}
     with left:
-        root = st.selectbox("Start at", list(roots), format_func=roots.get, key="data-browser-entry-v2", label_visibility="collapsed",
+        root = st.selectbox("Start at", list(roots), format_func=roots.get, key="data-browser-entry-v2", persist_state="session", label_visibility="collapsed",
                             on_change=push_view, args=(st.session_state,))
     default = next((key for key, scope in scopes.items() if scope["parent"] == root), root)
     scope_id = st.session_state.get("data-browser-scope", default)
@@ -894,7 +908,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
     protein = scope_id == "protein"
     if scope_id.startswith("collection:"):
         from .result_registration_ui import collection_origin
-        collection_origin(database, user, scope_id.removeprefix("collection:"))
+        with source_details:
+            collection_origin(database, user, scope_id.removeprefix("collection:"))
     expand_scope(scopes, index, scope_id)
     st.session_state["data-browser-scope-path"] = scope_path(scopes, scope_id)
     collection_view = any(scopes[ancestor].get("route") == "collection" for ancestor in scope_path(scopes, scope_id))
@@ -929,13 +944,13 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         st.session_state["data-browser-result-query-context"] = search_context
         st.session_state.pop("binderscope-browser-preflight", None)
     with left:
-        query = st.text_input("Find a folder", placeholder="Find a folder…", label_visibility="collapsed", key="data-browser-folder-query")
+        query = st.text_input("Find a folder", placeholder="Find a folder…", label_visibility="collapsed", key="data-browser-folder-query", persist_state="session")
         with st.expander("Refine this level"):
             type_options = {"": "All molecule types", "protein": "Proteins", **PROTEIN_TYPES,
                             "small_molecule": "Small molecules", "dna": "DNA", "rna": "RNA"}
-            selected_type = "" if protein else st.selectbox("Molecule type", list(type_options), format_func=type_options.get, key="data-browser-type")
+            selected_type = "" if protein else st.selectbox("Molecule type", list(type_options), format_func=type_options.get, key="data-browser-type", persist_state="session")
             activities = sorted({row["activity"] for row in inventory})
-            activity = st.selectbox("Activity", ["", *activities], format_func=lambda value: value or "All activities", key="data-browser-activity-" + scope_id)
+            activity = st.selectbox("Activity", ["", *activities], format_func=lambda value: value or "All activities", key="data-browser-activity-" + scope_id, persist_state="session")
             construct_inventory = [row for row in inventory if not activity or row["activity"] == activity]
             constructs = target_constructs(index, [entry["outcome"] for entry in listed_results(
                 construct_inventory, selection=selections.get(selected_id, {}))])
@@ -944,7 +959,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             if len(constructs) > 1:
                 st.caption("Constructs refine this activity tree; they are not duplicate folders. "
                     "Results without an exact recorded construct remain visible with All constructs.")
-            coordinates_only = st.checkbox("With saved coordinates", key="data-browser-coordinates")
+            coordinates_only = st.checkbox("With saved coordinates", key="data-browser-coordinates", persist_state="session")
             st.caption("These controls refine the selected folder, not the stored records.")
         limit = st.session_state.get("data-browser-folder-limit", 100)
         nodes, hidden = navigation_tree(scopes, active_scope=scope_id, children=children, query=query, limit=limit, root=root,
@@ -970,7 +985,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         if hidden and st.button(f"Show more folders ({hidden:,} remaining)", key="data-browser-more-folders"):
             st.session_state["data-browser-folder-limit"] = limit + 100
             st.rerun()
-        if st.button("Refresh SQL view", icon=":material/refresh:", key="data-browser-refresh"):
+        if controls_ui.refresh("data-browser-refresh", "saved results"):
             cache.close()
             st.session_state.pop("data-browser-cache", None)
             st.rerun()
@@ -1000,7 +1015,9 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         if selected_id == scope_id:
             render_folder_properties(database, user, index, scope, projects,
                 read_only=read_only_workspace(), key_prefix="data-browser-folder")
-            if (scope.get("entity") or {}).get("kind") == "dataset":
+            entity = scope.get("entity") or {}
+            if entity.get("kind") == "dataset" and not index["groups"].get(
+                    entity.get("group_id"), {}).get("origin", {}).get("result_registration"):
                 if st.button("Open dataset input members", icon=":material/library_books:", key="data-browser-dataset-members"):
                     from mn_molecular_design_studio.navigation import open_datasets
                     open_datasets(st.session_state, group_id=scope["entity"]["group_id"])
@@ -1061,12 +1078,12 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                         method = protein_scope_ui.method_filter(branch)
                 else:
                     if not foldseek_structures:
-                        listing = options_panel.segmented_control("Listing", ["Saved results", "All saved structures"], key="data-browser-listing", label_visibility="collapsed",
+                        listing = options_panel.segmented_control("Listing", ["Saved results", "All saved structures"], key="data-browser-listing", persist_state="session", label_visibility="collapsed",
                             help="Passed designs met the recorded native or final filters. Later analyses can have different outcomes. Folder counts precede refinements.",
                             on_change=push_view, args=(st.session_state,)) or "Saved results"
                     search_column, clear_column = st.columns([5, 1], vertical_alignment="bottom")
                 with search_column:
-                    query = st.text_input("Search this folder", placeholder="Search this folder…", label_visibility="collapsed", key="data-browser-result-query")
+                    query = controls_ui.search("Search this folder", "Search this folder…", "data-browser-result-query")
                 clear_column.button("" if protein else "Clear", icon=":material/close:" if protein else None,
                     key="data-browser-clear-result-query", on_click=_clear_result_search,
                     disabled=not bool(query), help="Clear this folder’s search. Choosing another folder also clears it.")
@@ -1101,7 +1118,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
         measurement_key = ""
         measurement = ""
         if protein and st.session_state.pop("protein-chart-saved", False):
-            st.success("Saved in Saved selections. Your current filters are still active.")
+            st.success("Saved under Shortlists & datasets. Your current filters are still active.")
         if protein and not model_link:
             model_link = protein_scope_ui.switched_model(entries)
             if model_link:
@@ -1244,7 +1261,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                     if foldseek_structures:
                         select = st.button(f"Select all {len(visible):,} shown", key=f"data-browser-select-foldseek-{view_signature}")
                     else:
-                        select = st.button("Select page", key="data-browser-select-page")
+                        select = controls_ui.select_page("data-browser-select-page")
                     if select:
                         set_page_checks(page_selection, visible, [entry["id"] for entry in visible])
                         page_selection["table_revision"] = page_selection.get("table_revision", 0) + 1
@@ -1289,8 +1306,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                 st.info("No rows match. Adjust Filter values or switch off Charts." if protein else
                         "No rows match the measurement filter. Change the range or switch off measurement exploration.")
             elif inventory:
-                st.info(f'No saved results match the search “{query}” in this folder. The search does not remove SQL data.' if query else
-                    "No saved results match the current refinements. This does not mean the SQL data was removed.")
+                st.info(f'No saved results match the search “{query}” in this folder. Clear the search to see other saved results.' if query else
+                    "No saved results match the current refinements. Clear filters to see other saved results.")
                 if query or activity or construct or coordinates_only or selected_type or method or active:
                     st.button("Show this folder’s saved data", key="data-browser-reset-result-refinements",
                         on_click=_reset_folder_refinements, args=(scope_id, selected_id),
@@ -1300,7 +1317,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             elif (scope.get("entity") or {}).get("kind") == "dataset":
                 st.info("No saved results are linked here. Choose Open dataset input members to inspect the inputs.")
             else:
-                st.info("No saved results in this folder. Check Datasets for inputs or My results for runs awaiting selection.")
+                st.info("No saved results in this folder. Check Datasets for inputs or My Results for runs awaiting selection.")
         checked = set(page_selection["selected"])
         selected_entries = [exact_model(page_selection, entry) for entry in all_entries if entry["id"] in checked]
         if protein and not md_selected and (entries or checked):
@@ -1318,7 +1335,7 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
                     st.dataframe([{"Result": row_title(row) if protein else row["label"], "Structure": row["structure_id"] or "Saved result"}
                                   for row in selected_entries], hide_index=True)
                 shortlist.add_entries(selected_entries)
-                if st.button("Clear selection", key="data-browser-clear-page"):
+                if controls_ui.clear_selection("data-browser-clear-page"):
                     page_selection["selected"] = []
                     page_selection["table_revision"] = page_selection.get("table_revision", 0) + 1
                     st.rerun()

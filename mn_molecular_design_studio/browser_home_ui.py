@@ -130,6 +130,10 @@ def render_home(database, user, home, items, counts, groups=None, *, has_docking
             if shared:
                 col.button(f"Protein–ligand complexes · {shared:,}", key="home-shared-complexes",
                            on_click=open_partner_scope, args=("small",), width="stretch")
+    if not items and not any(counts.values()) and not groups and not has_docking and not home.get("connections"):
+        from .getting_started_ui import empty_browser
+        empty_browser()
+        return
     pins = favourite_keys(database, user, items)
     if st.session_state.pop("home-pin-error", False):
         st.warning("Could not save this favourite on this workstation.")

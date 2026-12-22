@@ -68,7 +68,7 @@ def _open_results(reference, project_id):
     action()
 
 
-def _receipt(result, label, project_id):
+def _receipt(result, label, project_id, *, pipeline=False):
     job = result["job"]
     count = len(result.get("jobs") or [job])
     reference = _job_reference(job)
@@ -85,7 +85,10 @@ def _receipt(result, label, project_id):
         st.warning(message)
     else:
         st.success(message)
-    if st.session_state.get("page") == "Workflow setup":
+    if pipeline or st.session_state.get("page") == "Workflow setup":
+        from .calculation_ui import guide
+        if not result.get("dispatch_errors") and count == 1:
+            guide(job.get("status"), job.get("error"), job=job)
         _open_results(reference if count == 1 else "", project_id)
 
 

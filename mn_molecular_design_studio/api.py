@@ -359,7 +359,9 @@ def _guard_source_job(payload: dict[str, Any], user: dict[str, Any], *, project_
             if not run_dir or not run_dir.is_dir():
                 raise HTTPException(status_code=422, detail="A selected design campaign is unavailable.")
             task_group = run_dir.parent.name if use_recorded_task_group else "design"
-            row = _resolve_api_job(f"{task_group}/{run_dir.name}", user)
+            from . import selection_inputs
+            reference = f"{task_group}/{run_dir.name}"
+            row = _resolve_api_job(reference, user, include_hidden=selection_inputs.is_reference(reference))
             if Path(row["run_dir"]).resolve() != run_dir.resolve():
                 raise HTTPException(status_code=422, detail="Select a managed design campaign.")
             record = get_job_access_record(task_group, run_dir.name)
@@ -370,7 +372,9 @@ def _guard_source_job(payload: dict[str, Any], user: dict[str, Any], *, project_
         return
     if not isinstance(source_job, str) or not source_job.strip():
         raise HTTPException(status_code=422, detail="source_job must be a visible job ID or code.")
-    row = _resolve_api_job(source_job, user, include_hidden=bool(payload.get("run_context")))
+    from . import selection_inputs
+    row = _resolve_api_job(source_job, user, include_hidden=bool(payload.get("run_context")) or
+                           selection_inputs.is_reference(source_job))
     from mn_molecular_design_studio.job_catalog import get_job_access_record
 
     record = get_job_access_record(str(row.get("task_group") or ""), str(row.get("run_id") or ""))
