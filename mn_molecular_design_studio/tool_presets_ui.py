@@ -327,6 +327,10 @@ def settings(actor):
         decisions = checklist("Decision controls", {k: (v, "") for k, v in levels.DECISION_LABELS.items()},
                               minimums["decisions"], prefix + "-decisions", decisions=True)
     changes = {"tiles": chosen_tiles, "nodes": chosen_nodes, "decisions": decisions}
+    from .settings_ui import pending
+    pending(key == "new" or name != entry["name"] or enabled != entry["enabled"]
+            or private != entry.get("assigned_only", False) or default != (doc["default"] == key)
+            or changes != minimums or fallbacks != entry.get("node_fallbacks", {}))
     _preview(prefix, tiles, nodes, changes)
     if stale:
         return

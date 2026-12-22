@@ -359,6 +359,7 @@ with st.sidebar:
             type="primary" if st.session_state["page"] == "Settings" else "tertiary",
             use_container_width=True,
         ):
+            st.session_state["settings-section"] = "Overview"
             st.session_state["page"] = "Settings"
             st.rerun()
 
@@ -7934,7 +7935,7 @@ def _render_account() -> None:
 
 
 def _render_user_access() -> None:
-    st.title("Users & access")
+    st.subheader("People & permissions")
     if cluster_config.is_worker():
         st.info("Accounts and project access are managed on the coordinator so the same user has the same identity on every workstation.")
         return
@@ -8070,25 +8071,49 @@ def _render_projects() -> None:
 
 
 def _render_settings() -> None:
-    from mn_molecular_design_studio.release import release_label
+    from mn_molecular_design_studio.settings_ui import navigation, scope
 
-    st.title("Settings")
-    st.caption(f"Molecular Design Studio · {release_label()}")
-    section = st.segmented_control(
-        "Settings section", ["General", "Tool presets", "Categories & links", "Workstations"], default="General",
-        key="settings-section", label_visibility="collapsed",
-    )
-    if section == "Tool presets":
-        tool_presets_ui.settings(CURRENT_USER)
+    if target := st.session_state.pop("settings-next", None):
+        st.session_state["settings-section"] = target
+    section = navigation(API_BASE_URL, WORKSHOP)
+    if section == "Overview":
         return
-    if section == "Categories & links":
-        tool_presets_ui.category_settings(CURRENT_USER)
+    if section == "People & permissions":
+        _render_user_access()
         return
     if section == "Workstations":
         from mn_molecular_design_studio.cluster.ui import settings as cluster_settings
         cluster_settings(CURRENT_USER, str(st.session_state.get("studio-session-token") or "development-mode"))
         return
+
     settings = load_settings(STUDIO_WORKSPACE)
+    if section == "Tools & presets":
+        view = st.segmented_control("Tool settings", ["Tool presets", "Categories & links", "Tool catalog"],
+                                    default="Tool presets", key="settings-tools")
+        if view == "Tool catalog":
+            scope("This computer", "Choose how long new and modified tools stay highlighted.")
+            _catalog_settings(settings)
+        else:
+            scope("Shared presets", "Applies across connected workstations.")
+            if view == "Categories & links":
+                tool_presets_ui.category_settings(CURRENT_USER)
+            else:
+                tool_presets_ui.settings(CURRENT_USER)
+    elif section == "Calculation defaults":
+        scope("This computer", "Defaults apply to new jobs. Existing jobs keep their settings.")
+        _calculation_settings(settings)
+        _scheduler_settings()
+    elif section == "Storage & synchronisation":
+        scope("This computer", "Changing folders does not move existing runs.")
+        _storage_settings(settings)
+    elif section == "Advanced":
+        scope("This computer", "Workflow API and connection diagnostics.")
+        _api_settings(settings)
+
+
+def _catalog_settings(settings):
+    from mn_molecular_design_studio.settings_ui import pending
+
     st.subheader("Tool catalog")
     from mn_molecular_design_studio.catalog_comparison import render as render_catalog_comparison
     render_catalog_comparison(CURRENT_USER)
@@ -8104,6 +8129,7 @@ def _render_settings() -> None:
         step=1,
         key="settings-catalog-highlight-days",
     )
+    pending(catalog_highlight_days != settings["catalog_highlight_days"])
     if st.button("Save tool catalog settings", key="settings-save-catalog"):
         try:
             save_settings(
@@ -8117,20 +8143,42 @@ def _render_settings() -> None:
     if st.session_state.pop("settings-catalog-saved", False):
         st.success("Tool catalog settings saved.")
 
+
+def _calculation_settings(settings):
+    from mn_molecular_design_studio.settings_ui import pending
+
     st.subheader("Calculation defaults")
+    if st.session_state.pop("settings-cpu-saved", False):
+        st.success("Calculation defaults saved for new jobs.")
     parallel_workers = st.number_input(
         "Default CPU workers per parallel job", min_value=1, max_value=256, step=1,
         value=settings["parallel_cpu_workers"], key="settings-parallel-cpu-workers",
         disabled=CURRENT_USER.get("role") != "admin",
         help="Used by parallel analysis and pipeline batches on this workstation. A job or step can choose its own allocation.",
     )
+    pending(parallel_workers != settings["parallel_cpu_workers"])
     if CURRENT_USER.get("role") == "admin" and st.button("Save calculation defaults", key="settings-save-calculation"):
         try:
             save_settings({**settings, "parallel_cpu_workers": int(parallel_workers)}, STUDIO_WORKSPACE)
-            st.success("Calculation defaults saved for new jobs.")
+            st.session_state["settings-cpu-saved"] = True
+            st.rerun()
         except (OSError, ValueError) as exc:
             st.error(str(exc))
 
+
+def _storage_settings(settings):
+    from mn_molecular_design_studio.settings_ui import pending
+
+    shared = cluster_config.is_peer() and cluster_config.load()["share_molecular_database"]
+    st.subheader("Storage & synchronisation")
+    if shared:
+        st.caption("Database sharing is on. Trusted peers exchange datasets, portable structures and analysis files. "
+                   "Original runs and trajectories stay on the computer that produced them.")
+    else:
+        st.caption("Peer database sharing is off on this computer.")
+    if st.button("Open workstation connections", icon=":material/devices:"):
+        st.session_state["settings-next"] = "Workstations"
+        st.rerun()
     st.subheader("Runtime folders")
     st.caption(
         f"Job catalog: `{catalog_path()}`. It stores searchable job details and links to files; run files remain in the Results folder."
@@ -8149,6 +8197,7 @@ def _render_settings() -> None:
         help="Shared, mostly read-only model weights and reference files. Point this at an existing reference folder to reuse large checkpoints without copying them into the Studio workspace.",
         key="settings-reference-directory",
     )
+    pending(results_directory != settings["results_directory"] or reference_directory != settings["reference_directory"])
     if st.button("Save storage settings", type="primary", key="settings-save-storage"):
         try:
             save_settings(
@@ -8167,9 +8216,23 @@ def _render_settings() -> None:
         f"App home: {app_home()}\nRuns: {runs_root()}\nReferences: {reference_root()}",
         language="text",
     )
+
+
+def _api_settings(settings):
+    from mn_molecular_design_studio.settings_ui import pending
+    from mn_molecular_design_studio.settings_health import api_report
+    from mn_molecular_design_studio.release import release_info
+    api = api_report(API_BASE_URL)
+    if not api:
+        st.warning("Workflow API unavailable. Check the address and service on this computer.")
+    elif any(api.get(key) != value for key, value in release_info().items()):
+        st.warning("Studio and the workflow API are on different versions. Check both installations.")
+    else:
+        st.caption("The workflow API matches the running Studio interface.")
     st.subheader("Local API")
     st.markdown(f"API address: `{API_BASE_URL}` · [Interactive API docs]({API_BASE_URL}/docs)")
     api_address = st.text_input("Workflow API address", value=settings["api_base_url"], key="settings-api-address", disabled=bool(os.environ.get("MDS_API_BASE_URL")))
+    pending(api_address != settings["api_base_url"])
     if os.environ.get("MDS_API_BASE_URL"):
         st.caption("The API address is supplied by the launch environment.")
     elif st.button("Save API address", key="settings-save-api"):
@@ -8180,6 +8243,8 @@ def _render_settings() -> None:
             st.error(str(exc))
     st.caption("The API currently accepts requests from this computer only.")
 
+
+def _scheduler_settings():
     st.subheader("MN Compute Scheduler")
     st.caption(
         "Check this computer’s shared queue across all apps. "

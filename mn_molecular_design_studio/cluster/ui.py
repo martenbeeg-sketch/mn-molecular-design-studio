@@ -2219,6 +2219,7 @@ def _live_inventory(token):
 
 def _access_editor(user, token):
     st.subheader("Workstation access")
+    st.badge("All workstations", color="blue")
     st.caption("Turn off a computer or pause individual GPUs, then save. Running jobs finish. "
                "Unclaimed automatic jobs can use other compatible computers. Work already queued locally, "
                "or tied to specific files or devices, may wait.")
@@ -2240,6 +2241,7 @@ def _access_editor(user, token):
     saved = st.session_state[key]
     prefix = "ws:" + saved["nonce"]
     groups = saved["groups"]
+    original_groups = saved.setdefault("original_groups", groups.copy())
     accounts = {u["id"]: u["username"] for u in saved["accounts"] if not u.get("disabled")}
     st.markdown("**User groups**")
     name_col, add_col = st.columns([3, 1], vertical_alignment="bottom")
@@ -2295,6 +2297,10 @@ def _access_editor(user, token):
         return
     if not any(r["enabled"] for r in rules.values()):
         st.warning("Saving will pause new work on every computer.")
+    from ..settings_ui import pending
+    pending(members != original_groups or any(
+        rules[c["id"]][k] != c.get(k, []) for c in saved["computers"] for k in ("enabled", "groups", "paused_gpu_ids")
+    ))
     if st.button("Save workstation access", type="primary", disabled=invalid, key=prefix + "apply"):
         try:
             _request("/workstation-access", token, {"revision": saved["revision"], "groups": members, "rules": rules},
@@ -2326,6 +2332,7 @@ def settings(user, token):
 
 
 def _connection_settings(current, token):
+    st.badge("This computer", color="blue")
     modes = ["disabled", "peer", "coordinator", "worker"]
     mode = st.selectbox("Workstation connection", modes, index=modes.index(current["mode"]),
                         format_func=lambda v: {"disabled": "Standalone", "peer": "Independent workstations", "coordinator": "Coordinator (legacy)", "worker": "Connected workstation (legacy)"}[v], key="cluster-settings-mode")
@@ -2340,8 +2347,12 @@ def _connection_settings(current, token):
         "Share molecular Database records with trusted peers",
         value=current.get("share_molecular_database", True),
         key="cluster-settings-share-molecular-database",
-        help="Replicates collections, molecule entries, linked structure metadata, provenance, and score observations, including Complex Analysis results. Structure files stay on their source workstation and are retrieved on demand.",
+        help="Replicates collections, molecule entries, linked structure metadata, provenance, and score observations, including Complex Analysis results. Portable structures and analysis files are shared. Original run folders and trajectories stay on the source workstation.",
     )
+    from ..settings_ui import pending
+    pending(mode != current["mode"] or name != config.display_name(current["name"])
+            or address != (current["coordinator_url"] or "http://127.0.0.1:8766")
+            or accept != current["accept_jobs"] or share_database != current.get("share_molecular_database", True))
     st.caption(f"Permanent workstation ID: {config.identity()}")
     if mode == "peer" and current["mode"] != "peer":
         st.info("Connect trusted peers with the cluster enable-peers command. Each installation keeps its accounts, scheduler and results available independently.")

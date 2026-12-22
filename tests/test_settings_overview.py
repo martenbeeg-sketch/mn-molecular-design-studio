@@ -1,0 +1,84 @@
+from pathlib import Path
+
+from streamlit.testing.v1 import AppTest
+
+from mn_molecular_design_studio import auth, settings_health as health, workspace
+from mn_molecular_design_studio.cluster import config
+from mn_molecular_design_studio.cluster.store import Store
+from test_api_integrations import api_data
+
+
+def report(**changes):
+    return dict(dict(name="Local", studio_revision="a", code_revision="v", accounts="people",
+                     access="permissions", active=3, workers=8, jobs=1100, structures=22,
+                     sharing=True, presets="preset"), **changes)
+
+
+def test_overview_compares_revisions_and_shows_partial_reports():
+    cards = health.summarize([report(), report(name="B"), report(name="C")], report(), peer_mode=True)
+    assert not any(warning for _, _, warning in cards.values())
+    assert cards["Calculation defaults"][0] == "24 Studio workers"
+    assert cards["Storage & synchronisation"][0] == "1,100 shared records"
+    offline = health.summarize([report(), {"name": "B"}], report(), peer_mode=True)
+    assert offline["Workstations"][0] == "1 of 2 online"
+    assert all(warning for _, _, warning in offline.values())
+    different = report(name="B", accounts="other", jobs=123, presets="old", workers=0, code_revision="old")
+    cards = health.summarize([report(), different], report(), peer_mode=True)
+    assert all(warning for key, (_, _, warning) in cards.items() if key != "Workstations")
+    assert health.summarize([report()], report(studio_revision="b"), peer_mode=False)["Advanced"][2]
+    assert health.summarize([report()], {}, peer_mode=False)["Advanced"][2]
+
+
+def test_an_unrelated_peer_cannot_supply_a_report(monkeypatch):
+    monkeypatch.setattr(health.transport, "node_request", lambda *a, **k: report(node_id="wrong"))
+    assert health._peer({"id": "expected", "url": "http://example.invalid"}) == {}
+
+
+def test_peer_report_is_restricted_and_does_not_send_account_details(api_data, monkeypatch):
+    client = api_data["client"]
+    monkeypatch.setattr(health, "_workers", lambda: 5)
+    config.save({"mode": "peer", "coordinator_url": "http://127.0.0.1:8766"})
+    enrollment = Store().enroll("B")
+    url = "/api/v1/cluster/node/peer/settings-health"
+    headers = {"Authorization": "Bearer " + enrollment["node_token"]}
+    assert client.get(url, headers=headers).status_code == 403
+    config.save({"peers": [{"id": enrollment["node_id"], "url": "http://127.0.0.1:9876"}]})
+    assert client.get(url).status_code == 403
+    response = client.get(url, headers=headers)
+    assert response.status_code == 200
+    assert response.json()["workers"] == 5
+    assert response.json()["active"] == 3
+    assert not any(x in response.text for x in ("student", api_data["student"]["id"], "password", "Instructor"))
+    auth.grant_project_access(api_data["project"]["id"], api_data["other"]["id"], actor=api_data["admin"])
+    assert response.json()["accounts"] != client.get(url, headers=headers).json()["accounts"]
+
+
+def test_overview_routes_and_settings_are_for_admins_only(api_data, monkeypatch):
+    path = str(Path(__file__).parents[1] / "mn_molecular_design_studio/run_app.py")
+    calls = []
+
+    def snapshot(*args):
+        calls.append(True)
+        return [report()], report()
+
+    monkeypatch.setattr(health, "snapshot", snapshot)
+    for role in ("student", "admin"):
+        app = AppTest.from_file(path, default_timeout=20)
+        app.session_state["studio-session-token"] = api_data[role + "_token"]
+        app.session_state["page"] = "Settings"
+        app.run()
+        assert not app.exception
+        if role == "student":
+            assert not calls and not any(b.key == "nav-settings" for b in app.button)
+    assert len(calls) == 1
+    assert not app.text_input
+    app.button(key="settings-card-tune").click().run()
+    before = workspace.load_settings()
+    app.number_input(key="settings-parallel-cpu-workers").set_value(7).run()
+    assert workspace.load_settings() == before
+    app.button(key="settings-save-calculation").click().run()
+    assert not app.exception and workspace.load_settings() == dict(before, parallel_cpu_workers=7)
+    app.button(key="settings-back").click().run()
+    app.button(key="settings-card-database").click().run()
+    next(b for b in app.button if b.label == "Open workstation connections").click().run()
+    assert not app.exception and app.selectbox(key="settings-section").value == "Workstations"
