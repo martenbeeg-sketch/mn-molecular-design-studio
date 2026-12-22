@@ -141,16 +141,9 @@ def source_reference(database, user, key, token):
     local = database_browser.library_node(database)
     scope = dict(access_owner_id=user["id"], accessible_project_ids=auth.accessible_project_ids(user),
                  access_admin=user.get("role") == "admin")
-    offset = 0
-    while True:
-        page = job_catalog.search_jobs(**scope, limit=500, offset=offset)
-        for row in page["items"]:
-            task, run_id = row["task_group"], row["run_id"]
-            if job_key(local, task, run_id, row.get("owner_id"), row.get("project_id")) == key:
-                return f"{task}/{run_id}"
-        offset += len(page["items"])
-        if not page["items"] or offset >= page["total"]:
-            break
+    for task, run_id, owner, project in job_catalog.iter_visible_job_identities(**scope):
+        if job_key(local, task, run_id, owner, project) == key:
+            return f"{task}/{run_id}"
     if config.is_peer() and token:
         from .cluster.ui import catalog
 

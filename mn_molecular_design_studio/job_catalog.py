@@ -880,11 +880,21 @@ def iter_jobs_for_export(
             yield _catalog_item(row, root)
 
 
+def iter_visible_job_identities(*, access_owner_id, accessible_project_ids, access_admin=False):
+    """Stream source references under the normal catalog filters in a single read snapshot."""
+    with _job_selection(query="", statuses=None, tools=None, project_id=None, sort_by="created_desc",
+                        access_owner_id=access_owner_id, accessible_project_ids=accessible_project_ids,
+                        access_admin=access_admin, identities_only=True) as (_, selected, _, _):
+        for row in selected:
+            yield row["task_group"], row["run_id"], row["owner_id"], row["project_id"]
+
+
 @contextmanager
 def _job_selection(
     *, query, statuses, tools, project_id, sort_by, access_owner_id, accessible_project_ids, access_admin,
     task_group=None, owner_id=None, producers=None, upstream_task_group=None, upstream_run_id=None,
     include_hidden=False, include_status_counts=False, limit=None, offset=0, count_before_status_filter=False,
+    identities_only=False,
 ):
     order_by = {
         "created_desc": "j.created_at DESC, j.run_id DESC",
@@ -973,7 +983,10 @@ def _job_selection(
                 parameters = [*parameters, *status_values]
         elif limit is not None:
             total = int(connection.execute("SELECT count(*) FROM jobs j WHERE " + condition, parameters).fetchone()[0])
-        sql = "SELECT j.* FROM jobs j WHERE " + condition + " ORDER BY " + order_by + ", j.id DESC"
+        if identities_only:
+            sql = "SELECT j.task_group, j.run_id, j.owner_id, j.project_id FROM jobs j WHERE " + condition
+        else:
+            sql = "SELECT j.* FROM jobs j WHERE " + condition + " ORDER BY " + order_by + ", j.id DESC"
         if limit is not None:
             sql += " LIMIT ? OFFSET ?"
             parameters = [*parameters, limit, offset]
