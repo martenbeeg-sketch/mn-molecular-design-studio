@@ -9,6 +9,16 @@ from Bio.PDB.MMCIF2Dict import MMCIF2Dict
 from Bio.SeqUtils import seq3
 
 
+@pytest.fixture(autouse=True)
+def isolated_studio_home(tmp_path, monkeypatch):
+    """Keep tests that only set a Results path out of the user's Studio catalog."""
+    # HOME overrides APP_HOME. Leave it unset so tests can select a workspace
+    # via either setting, and let runs_root() follow APP_HOME by default.
+    monkeypatch.delenv("MN_MOLECULAR_DESIGN_STUDIO_HOME", raising=False)
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_APP_HOME", str(tmp_path / "studio-home"))
+    monkeypatch.delenv("MN_MOLECULAR_DESIGN_STUDIO_RUN_DIR", raising=False)
+
+
 @pytest.fixture
 def design_source_factory(tmp_path):
     def create(run_dir=None, *, status="completed", success=True, passed=True,

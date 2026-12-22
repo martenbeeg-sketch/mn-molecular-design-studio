@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
+
+import pytest
 
 from mn_molecular_design_studio import job_catalog
 
@@ -136,12 +140,12 @@ def test_indexed_search_returns_while_catalog_refresh_runs_in_background(tmp_pat
     started = threading.Event()
     finish = threading.Event()
 
-    def slow_scan(_root):
+    def slow_scan(_root, _catalog):
         started.set()
         finish.wait(timeout=3)
 
     monkeypatch.setattr(job_catalog, "_reconcile_locked", slow_scan)
-    root_key = str(root.resolve())
+    root_key = (root.resolve(), job_catalog.catalog_path())
     with job_catalog._RECONCILE_SCHEDULE_LOCK:
         job_catalog._RECONCILE_SCHEDULED.discard(root_key)
 
@@ -237,3 +241,62 @@ def test_project_assignment_after_completion_does_not_hide_final_repair(tmp_path
     rows = job_catalog.job_artifacts("ligand-preparation", run.name)
     assert "repair_report.json" in {row["name"] for row in rows}
     assert [row["name"] for row in rows].count("result.json") == 2
+
+
+def test_catalog_defaults_are_isolated_per_test(tmp_path):
+    assert job_catalog.catalog_path().is_relative_to(tmp_path)
+    assert job_catalog._results_root().is_relative_to(tmp_path)
+
+
+def test_delayed_scan_keeps_original_catalog_across_workspace_changes(tmp_path, monkeypatch):
+    # Simulate a scan starting after fixture teardown and changing workspace
+    # again between inspecting metadata and committing the artifact index.
+    original, second, third = (tmp_path / name for name in ("fixture", "second", "third"))
+    root = original / "runs"
+    run = root / "analysis" / "sample"
+    _write_json(run / "metadata.json", {"status": "completed", "tool": "example"})
+    _write_json(run / "result.json", {"success": True})
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_HOME", str(original))
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_RUN_DIR", str(root))
+    path = job_catalog.catalog_path()
+    pending = []
+    monkeypatch.setattr(threading.Thread, "start", lambda thread: pending.append(thread))
+    payload = job_catalog._job_payload
+
+    def change_workspace(*args, **kwargs):
+        monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_HOME", str(third))
+        return payload(*args, **kwargs)
+
+    monkeypatch.setattr(job_catalog, "_job_payload", change_workspace)
+    job_catalog.reconcile(wait=False)
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_HOME", str(second))
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_RUN_DIR", str(second / "runs"))
+    worker, = pending
+    worker.run()
+    assert not (second / "database").exists()
+    assert not (third / "database").exists()
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        assert db.execute("SELECT path FROM storage_roots").fetchall() == [(str(root),)]
+        assert db.execute("SELECT run_id FROM jobs").fetchall() == [("sample",)]
+        assert db.execute("SELECT count(*) FROM job_artifacts").fetchone()[0] == 2
+
+
+def test_foreign_pytest_tree_cannot_register_in_another_catalog(tmp_path, monkeypatch):
+    workspace = tmp_path / "studio"
+    root = tmp_path / "pytest-of-user" / "pytest-1810" / "test_example0" / "runs"
+    run = root / "analysis" / "sample"
+    _write_json(run / "metadata.json", {"status": "completed"})
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_HOME", str(workspace))
+    monkeypatch.setenv("MN_MOLECULAR_DESIGN_STUDIO_RUN_DIR", str(root))
+    for action in (lambda: job_catalog.reconcile(root), lambda: job_catalog.reconcile(root, wait=False),
+                   lambda: job_catalog.update_job_project(run), lambda: job_catalog.search_jobs(access_admin=True)):
+        with pytest.raises(ValueError, match="pytest"):
+            action()
+        assert not job_catalog.catalog_path().exists()
+
+    # Real external Results folders, including names with "test", stay supported.
+    external = tmp_path / "external-test-results"
+    _write_json(external / "analysis" / "sample" / "metadata.json", {"status": "completed"})
+    job_catalog.reconcile(external)
+    with job_catalog._connection() as db:
+        assert [row["path"] for row in db.execute("SELECT path FROM storage_roots")] == [str(external)]
