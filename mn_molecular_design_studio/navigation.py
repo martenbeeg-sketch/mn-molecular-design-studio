@@ -166,15 +166,18 @@ def open_project_database(state, project_id):
 
 
 def open_datasets(state, *, project_id="", group_id="", molecule_id=""):
-    state.pop("datasets-open-project", None)
+    for key in ("datasets-open-project", "datasets-request-version", "datasets-project-model"):
+        state.pop(key, None)
     state.update({"page": "Datasets", "datasets-next-view": "Imported data",
         "datasets-project": project_id, "datasets-open-group": group_id,
         "datasets-focus-molecule": molecule_id, "datasets-member-query": ""})
     state.pop("datasets-page-selection", None)
 
 
-def open_project_datasets(state, project_id):
-    open_datasets(state, project_id=project_id)
+def open_project_datasets(state, project_id, *, group_id="", structure=None):
+    open_datasets(state, project_id=project_id, group_id=group_id)
+    if structure and group_id and structure["group_id"] == group_id:
+        state["datasets-request-version"] = (group_id, structure["molecule_id"], structure["structure_id"])
     state["datasets-open-project"] = project_id
     state.pop("saved-selection-open", None)
     state.pop("saved-selection-reset-project", None)

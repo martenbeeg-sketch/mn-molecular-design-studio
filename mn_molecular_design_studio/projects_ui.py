@@ -31,26 +31,14 @@ def _activity_summary(activity):
 
 
 
-def _dataset_link(group, project_id):
-    if group["project_id"] == project_id:
-        return "Project dataset"
-    reasons = []
-    if project_id in group["project_references"]:
-        reasons.append("Reference")
-    if project_id in group["shared_projects"]:
-        reasons.append("Shared with project")
-    if project_id in group["source_projects"]:
-        reasons.append("Source of results")
-    return " · ".join(reasons)
-
-
 def _linked_datasets(groups, project_id):
     if not groups:
         return
+    from .project_datasets_ui import dataset_link
     with st.expander(f"Linked datasets · {len(groups):,}"):
         st.caption("A project reference helps you find a dataset. It leaves sharing and ownership unchanged.")
         st.dataframe([{"Dataset": group["display_label"], "Members": group["molecule_count"],
-                       "Access": group["visibility"].title(), "Connection": _dataset_link(group, project_id)}
+                       "Access": group["visibility"].title(), "Connection": dataset_link(group, project_id)}
                       for group in groups], hide_index=True, use_container_width=True)
 
 
@@ -64,7 +52,7 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     viewer = str(user.get("id") or "")
     if st.session_state.get("projects-viewer") != viewer:
         for key in list(st.session_state):
-            if str(key).startswith("project-section-"):
+            if str(key).startswith(("project-section-", "project-data-", "project-version-")):
                 st.session_state.pop(key, None)
         for key in ("projects-selected", "projects-detail", "projects-browser-view", "projects-inventory"):
             st.session_state.pop(key, None)
@@ -188,9 +176,13 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
     if (project.get("library_admission_review") or {}).get("status") == "pending":
         st.info("Legacy results stay in My results pending admission review. Completion and computed analyses do not mean a design passed.")
 
-    section = st.segmented_control("Project section", ["Overview", "Runs", "Manage"], default="Overview",
+    section = st.segmented_control("Project section", ["Overview", "Datasets", "Runs", "Manage"], default="Overview",
                                    required=True, key="project-section-" + selected, persist_state="session",
                                    label_visibility="collapsed")
+    if section == "Datasets":
+        from . import project_datasets_ui
+        project_datasets_ui.render(user, project, projects, writable=writable)
+        return
     if section == "Manage":
         _management(user, item, data, coordinator, on_archive, read_only, on_results)
         return
