@@ -2516,7 +2516,7 @@ def _connection_settings(current, token):
     address = saved["url"]
     if mode != "disabled":
         address = st.text_input("Local API address" if mode == "peer" else "Coordinator API address",
-                                key="cluster-settings-url").strip().rstrip("/")
+                                key="cluster-settings-url").strip()
     accept = st.checkbox("Accept new jobs on this workstation", key="cluster-settings-accept",
                          help="This local switch can also pause admissions. Enabling it never overrides group restrictions.")
     share_database = st.checkbox(
@@ -2544,12 +2544,13 @@ def _connection_settings(current, token):
     elif save.button("Save workstation settings", key="cluster-settings-save", disabled=stale or not dirty,
                      width="stretch", type="primary"):
         try:
-            if _connection_values(config.load()) != saved:
+            if _connection_values(config.load(strict=True)) != saved:
                 raise ValueError("Local settings changed. Reload before saving.")
             changes = {"accept_jobs": accept, "share_molecular_database": share_database}
             if connection_changed:
                 changes.update(mode=mode, name=name if name != saved["name"] else current["name"],
                                coordinator_url=address)
+            config.validated(current | changes)
             if mode == "coordinator" and not current["node_token"]:
                 from .store import Store
                 enrollment = Store().enroll(name, config.identity())

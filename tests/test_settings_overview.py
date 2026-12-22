@@ -36,7 +36,7 @@ def test_an_unrelated_peer_cannot_supply_a_report(monkeypatch):
 
 def test_peer_report_is_restricted_and_does_not_send_account_details(api_data, monkeypatch):
     client = api_data["client"]
-    monkeypatch.setattr(health, "_workers", lambda: 5)
+    monkeypatch.setattr(health, "_workers", lambda: [{"labels": {"app_home": "/private-worker-path"}}] * 5)
     config.save({"mode": "peer", "coordinator_url": "http://127.0.0.1:8766"})
     enrollment = Store().enroll("B")
     url = "/api/v1/cluster/node/peer/settings-health"
@@ -47,6 +47,8 @@ def test_peer_report_is_restricted_and_does_not_send_account_details(api_data, m
     response = client.get(url, headers=headers)
     assert response.status_code == 200
     assert response.json()["workers"] == 5
+    assert response.json()["worker_mismatch"] == 5
+    assert "private-worker-path" not in response.text
     assert response.json()["active"] == 3
     assert not any(x in response.text for x in ("student", api_data["student"]["id"], "password", "Instructor"))
     auth.grant_project_access(api_data["project"]["id"], api_data["other"]["id"], actor=api_data["admin"])

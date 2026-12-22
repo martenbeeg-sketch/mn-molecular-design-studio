@@ -67,7 +67,7 @@ MN Compute Scheduler do not need restarting.
 
 ## Which path setting controls a job?
 
-Use **Settings → Results directory** in Molecular Design Studio. The saved
+Use **Settings → Storage & synchronisation → Change folders** in Molecular Design Studio. The saved
 value is `results_directory` in:
 
 ```text
@@ -88,10 +88,10 @@ workspace paths at startup and before each new scheduler claim.
 
 ## Check the shared queue
 
-As an administrator, open **Settings → Workstations → Check queues** for a
+As an administrator, open **Settings → Workstations → Queues → Check queues** for a
 snapshot by workstation and app. In independent workstation mode, this also
 checks configured peers. Only the app IDs and counts travel between workstations.
-Use **Settings → General → Check scheduler connection** to check this computer
+Use **Settings → Workstations → Queues → Check scheduler connection** to check this computer
 alone and see how many Studio workers are online.
 
 The scheduler includes paused work in its raw queued count. Studio separates it
@@ -109,6 +109,13 @@ workstation. Entries that cannot be classified appear under **Unverified**.
 Missing reports, including from older peers, are flagged and excluded from totals.
 
 ## Read-only diagnosis
+
+Open **Settings → Advanced → Diagnostics** to compare the Studio interface,
+local workflow API and enrolled peer builds. Each computer checks online Studio
+worker registrations against its own workspace and Results folder. Incomplete
+labels and an unavailable scheduler are shown separately. A recent heartbeat
+means that the local agent has reported within 45 seconds. It does not confirm
+that data has reached every peer.
 
 Check Studio jobs and scheduler jobs before taking recovery action:
 

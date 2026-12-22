@@ -173,17 +173,41 @@ def review_folders(home, saved, proposed):
     return changed, notices
 
 
-def save_folders(home, saved, proposed, reviewed):
+def update_settings(home, updates, *, saved=None, reviewed=None):
+    """Apply validated fields together. The UI also checks the exact review the admin saw."""
+    from .service_address import service_address
+
+    if updates.keys() - {*FOLDERS, "catalog_highlight_days", "api_base_url"}:
+        raise ValueError("Unsupported Studio settings.")
+    edits = dict(updates)
+    if "api_base_url" in edits:
+        edits["api_base_url"] = service_address(edits["api_base_url"])
+    if "catalog_highlight_days" in edits:
+        days = edits["catalog_highlight_days"]
+        if type(days) is not int or not 1 <= days <= 365:
+            raise ValueError("Choose a catalog highlight duration between 1 and 365 days.")
     with workspace.edit_settings(home) as payload:
         latest = workspace.load_settings(home)
-        if any(latest[key] != saved[key] for key in FOLDERS):
-            raise ValueError("Storage settings changed. Reload and review the current paths.")
-        changed, notices = review_folders(home, saved, proposed)
-        if not changed or (changed, notices) != reviewed:
-            raise ValueError("The folder check changed. Review the paths again.")
-        for path in changed.values():
-            path.mkdir(mode=0o700, parents=True, exist_ok=True)
-        payload.update({key: str(path) for key, path in changed.items()})
+        if saved and any(latest[key] != value for key, value in saved.items()):
+            raise ValueError("Local settings changed. Reload and review the current values.")
+        if edits.keys() & FOLDERS.keys():
+            try:
+                changed, notices = review_folders(home, latest, latest | edits)
+            except (sqlite3.Error, RuntimeError) as exc:
+                raise ValueError("Cannot verify the Results catalog or folder paths.") from exc
+            if saved and (not changed or (changed, notices) != reviewed):
+                raise ValueError("The folder check changed. Review the paths again.")
+            for key in FOLDERS:
+                edits.pop(key, None)
+            for key, path in changed.items():
+                path.mkdir(mode=0o700, parents=True, exist_ok=True)
+                edits[key] = str(path)
+        payload.update(edits)
+    return workspace.load_settings(home)
+
+
+def save_folders(home, saved, proposed, reviewed):
+    update_settings(home, proposed, saved=saved, reviewed=reviewed)
 
 
 def backup_sets(directory):

@@ -411,9 +411,23 @@ returned bearer token on later requests.
 By default, Molecular Design Studio stores its data in
 `~/.local/share/mn-molecular-design-studio`. Set
 `MN_MOLECULAR_DESIGN_STUDIO_HOME` before starting the API and Streamlit app to
-choose another workspace. Both processes must use the same value. Configure
-the job results directory from the app's Settings page; both processes pick up
-the saved directory without a restart.
+choose another workspace. Both processes must use the same value.
+
+Administrators can use **Settings → Storage & synchronisation** to check local
+capacity, compare peer counts and inspect the Results catalog without rebuilding
+it. **Change folders** switches the active location and leaves existing files in
+place. Finish active work first. Use an empty folder or a previous location
+recognised by this Studio catalog. **Backups** groups database snapshots in
+`<workspace>/backups` by their shared filename prefix and offers a read-only
+SQLite quick check. Coverage of original runs, portable scientific files and
+service configuration must be checked separately.
+
+In **Settings → Advanced → Workflow API**, test a trusted address before
+saving it. The interface checks the Studio build again on save. An address
+set with `MDS_API_BASE_URL` takes precedence and is read-only here. Changing
+the request destination leaves service listeners and workstation placement
+unchanged. **Diagnostics** compares versions and worker folders and offers
+a report without account names, workstation names, paths or credentials.
 
 The Settings page stores the Results directory as `results_directory` in the
 workspace's `settings.json`. Studio loads that value into

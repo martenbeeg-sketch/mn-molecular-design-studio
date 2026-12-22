@@ -4,12 +4,17 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import hashlib
 import json
+import os
+from http.client import HTTPException, HTTPConnection, HTTPSConnection
+from urllib.parse import urlsplit
 import sqlite3
+import time
 
 from . import release
 from .cluster import config, tool_presets, transport, workstation_access
 from .job_catalog import catalog_path
-from .runtime import app_home
+from .runtime import app_home, runs_root
+from .service_address import service_address
 
 
 def _count(path, statement):
@@ -43,10 +48,45 @@ def _workers():
     try:
         workers = _client(timeout=1).status()["workers"]
         if isinstance(workers, list):
-            return sum(1 for w in workers if isinstance(w, dict) and w.get("online") and w.get("app_id") == APP_ID)
+            return [w for w in workers if isinstance(w, dict) and w.get("online") and w.get("app_id") == APP_ID]
     except (ImportError, OSError, RuntimeError, ValueError, KeyError, TypeError):
         pass
     return None
+
+
+def worker_report(workers):
+    """Compare local registrations here. Paths and worker IDs never leave this host."""
+    if workers is None:
+        return {"workers": None, "worker_paths": "No scheduler report"}
+    expected = {"app_home": str(app_home()), "results_root": str(runs_root())}
+    unknown = different = 0
+    for worker in workers:
+        labels = worker.get("labels")
+        if not isinstance(labels, dict):
+            unknown += 1
+        elif any(isinstance(labels.get(k), str) and labels[k] and os.path.normpath(labels[k]) != path
+                 for k, path in expected.items()):
+            different += 1
+        elif not all(isinstance(labels.get(k), str) and labels[k] for k in expected):
+            unknown += 1
+    state = ("No online workers" if not workers else "Paths differ" if different else
+             "Incomplete labels" if unknown else "Match")
+    return {"workers": len(workers), "worker_paths": state, "worker_mismatch": different, "worker_unknown": unknown}
+
+
+def agent_state(current):
+    if current["mode"] == "disabled":
+        return "Standalone"
+    try:
+        report = json.loads((config.home() / "agent-status.json").read_text())
+        if report["node_id"] != (config.home() / "node-id").read_text().strip():
+            return "Wrong workstation"
+        age = time.time() - report["last_heartbeat"]
+        if age < -5:
+            return "Check clock"
+        return "Recent" if report.get("online") and age < 45 else "Stale"
+    except (OSError, KeyError, TypeError, ValueError, OverflowError):
+        return "No report"
 
 
 def local_report():
@@ -59,7 +99,7 @@ def local_report():
         access = None
     return {
         **release.release_info(), **_accounts(database / "user_access.sqlite3"),
-        "workers": _workers(), "access": access, "presets": tool_presets.advertised_revision(),
+        **worker_report(_workers()), "agent": agent_state(current), "access": access, "presets": tool_presets.advertised_revision(),
         "sharing": current["share_molecular_database"],
         "jobs": _count(config.home() / "coordinator.sqlite3" if shared else catalog_path(),
                        "SELECT count(*) FROM jobs"),
@@ -81,17 +121,35 @@ def _peer(peer):
 
 
 def api_report(url):
+    """Probe one explicit origin with no session, redirects or unbounded response."""
     try:
-        data = transport.request("/api/v1/health", base_url=url, timeout=1)
-        if isinstance(data, dict) and data.get("app") == "mn-molecular-design-studio" and data.get("status") == "ok":
+        parts = urlsplit(service_address(url))
+        client = HTTPSConnection if parts.scheme == "https" else HTTPConnection
+        with closing(client(parts.hostname, parts.port, timeout=2)) as connection:
+            connection.request("GET", "/api/v1/health")
+            response = connection.getresponse()
+            if response.status != 200:
+                return {}
+            raw = response.read(32769)
+            if len(raw) > 32768:
+                return {}
+            data = json.loads(raw)
+        if (isinstance(data, dict) and data.get("app") == "mn-molecular-design-studio"
+                and data.get("status") == "ok" and data.get("api_version") == "v1"):
             return data
-    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+    except (OSError, HTTPException, RuntimeError, ValueError, TypeError):
         pass
     return {}
 
 
 def snapshot(current, api_url):
-    peers = current["peers"] if current["mode"] == "peer" else []
+    invalid_peers = False
+    try:
+        peers = config.validated(current)["peers"] if current["mode"] == "peer" else []
+    except (ValueError, KeyError, TypeError):
+        # Do not try peer addresses from a malformed configuration.
+        peers = []
+        invalid_peers = True
     # One slow host must not hold up the checks for all other hosts.
     with ThreadPoolExecutor(max_workers=8) as pool:
         api = pool.submit(api_report, api_url)
@@ -99,6 +157,8 @@ def snapshot(current, api_url):
         rows = [dict(local_report(), name=config.display_name(current["name"]))]
         rows.extend(dict(data, name=config.display_name(peer.get("name") or peer["id"]))
                     for peer, data in zip(peers, reports))
+        if invalid_peers:
+            rows.append({"name": "Check peer configuration"})
         return rows, api.result()
 
 
@@ -117,6 +177,7 @@ def summarize(rows, api, *, peer_mode):
         return f"{value:,} {unit}" if type(value) is int else f"{unit.capitalize()} unavailable"
 
     api_match = api and all(api.get(k) == local[k] for k in ("studio_revision", "code_revision"))
+    path_issues = any(r.get("worker_paths") in ("Paths differ", "Incomplete labels") for r in checked)
     versions = matches("code_revision") and all(r.get("studio_revision") == local["studio_revision"] for r in checked)
     accounts = matches("accounts") and matches("access")
     presets = matches("presets") and local.get("presets") != "unavailable"
@@ -161,6 +222,7 @@ def summarize(rows, api, *, peer_mode):
         "Storage & synchronisation": (number("jobs", "shared records" if peer_mode else "catalog records"),
                                      storage_hint, not counts or storage_issue),
         "Advanced": ("API unavailable" if not api else "Versions differ" if not versions or not api_match
-                     else "Checks incomplete" if not complete else "Versions match",
-                     "Studio, API and diagnostics", not api_match or not versions or not complete),
+                     else "Checks incomplete" if not complete else "Worker paths" if path_issues else "Versions match",
+                     "Check worker locations" if path_issues else "Studio, API and diagnostics",
+                     not api_match or not versions or not complete or path_issues),
     }

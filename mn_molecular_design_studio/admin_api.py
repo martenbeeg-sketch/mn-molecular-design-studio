@@ -155,7 +155,8 @@ def install(app, current_user, admin_user):
         updates = payload.model_dump(exclude_unset=True)
         if any(value is None for value in updates.values()):
             raise HTTPException(422, "Settings cannot be null.")
-        return call(workspace.save_settings, {**workspace.load_settings(), **updates})
+        from .settings_storage import update_settings as apply_settings
+        return call(apply_settings, workspace._studio_home(), updates)
 
     def public_workstation():
         settings = config.load()
@@ -174,10 +175,11 @@ def install(app, current_user, admin_user):
         updates = payload.model_dump(exclude_unset=True)
         if any(value is None for value in updates.values()):
             raise HTTPException(422, "Settings cannot be null.")
-        previous = config.load()
+        previous = call(config.load, strict=True)
         mode = updates.get("mode", previous["mode"])
         if mode in {"peer", "worker"} and previous["mode"] not in {"peer", "worker"} and not previous.get("node_token"):
             raise HTTPException(409, "Enroll this workstation and configure its trusted credentials before enabling peer/worker mode.")
+        call(config.validated, previous | updates)
         if mode == "coordinator" and not previous.get("node_token"):
             from mn_molecular_design_studio.cluster.store import Store
             enrollment = call(Store().enroll, updates.get("name", previous["name"]), config.identity())

@@ -6,7 +6,8 @@ import re
 import socket
 import uuid
 from pathlib import Path
-from urllib.parse import urlsplit
+
+from ..service_address import service_address
 
 
 _DISPLAY_NAME_ALIASES = {
@@ -47,11 +48,17 @@ def atomic_json(path: Path, payload: dict) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def load() -> dict:
+def load(*, strict=False) -> dict:
     path = home() / "config.json"
     try:
         payload = json.loads(path.read_text())
-    except (FileNotFoundError, json.JSONDecodeError):
+        if not isinstance(payload, dict):
+            raise ValueError()
+    except FileNotFoundError:
+        payload = {}
+    except ValueError:
+        if strict:
+            raise ValueError("Check the workstation configuration file before saving.") from None
         payload = {}
     return {"mode": "disabled", "name": socket.gethostname(), "coordinator_url": "",
             "node_token": "", "default_placement": "local", "heartbeat_seconds": 15,
@@ -73,17 +80,19 @@ def identity() -> str:
         return value
 
 
-def save(changes: dict) -> dict:
-    config = load() | changes
+def validated(config: dict) -> dict:
+    """Check a proposed connection before writing settings or issuing enrollment credentials."""
+    config = dict(config)
     if config["mode"] not in {"disabled", "coordinator", "worker", "peer"}:
         raise ValueError("Choose standalone, peer, coordinator, or worker mode.")
-    if not str(config["name"]).strip():
-        raise ValueError("Enter a workstation name.")
-    address = str(config.get("coordinator_url") or "").rstrip("/")
-    if config["mode"] != "disabled":
-        parsed = urlsplit(address)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path:
-            raise ValueError("Enter the coordinator HTTP(S) address, including its port.")
+    name = config["name"]
+    if not isinstance(name, str) or not name.strip() or len(name) > 120 or not name.isprintable():
+        raise ValueError("Enter a workstation name of up to 120 characters.")
+    address = config.get("coordinator_url")
+    if config["mode"] != "disabled" or address:
+        address = service_address(address)
+    if type(config["heartbeat_seconds"]) is not int or not 5 <= config["heartbeat_seconds"] <= 300:
+        raise ValueError("The workstation heartbeat must be between 5 and 300 seconds.")
     if type(config["accept_jobs"]) is not bool:
         raise ValueError("Accept jobs must be enabled or disabled.")
     if type(config["share_molecular_database"]) is not bool:
@@ -94,13 +103,26 @@ def save(changes: dict) -> dict:
     if not isinstance(peers, list) or len(peers) > 100:
         raise ValueError("Enter at most 100 trusted peer addresses.")
     seen = set()
+    addresses = set()
+    normalized = []
     for peer in peers:
-        identity = str(uuid.UUID(peer["id"]))
-        parsed = urlsplit(str(peer.get("url", "")))
-        if identity in seen or parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
-            raise ValueError("Each peer needs a unique workstation ID and an HTTP(S) API address.")
+        try:
+            identity = str(uuid.UUID(peer["id"]))
+            url = service_address(peer["url"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise ValueError("Each peer needs a workstation ID and a valid HTTP API address.") from None
+        if identity in seen or url in addresses:
+            raise ValueError("Use each workstation ID and peer address only once.")
         seen.add(identity)
-    config["coordinator_url"] = address
+        addresses.add(url)
+        normalized.append(dict(peer, id=identity, url=url))
+    config["peers"] = normalized
+    config["coordinator_url"] = address or ""
+    return config
+
+
+def save(changes: dict) -> dict:
+    config = validated(load(strict=True) | changes)
     atomic_json(home() / "config.json", config)
     return config
 

@@ -58,7 +58,6 @@ from mn_molecular_design_studio.workspace import (
     load_organization,
     load_settings,
     mark_studio_job,
-    save_settings,
     create_project,
     validate_project_id,
 )
@@ -7981,7 +7980,7 @@ def _render_projects() -> None:
 
 
 def _render_settings() -> None:
-    from mn_molecular_design_studio.settings_ui import navigation, scope
+    from mn_molecular_design_studio.settings_ui import navigation
 
     section = navigation(API_BASE_URL, WORKSHOP)
     if section == "Overview":
@@ -8006,8 +8005,8 @@ def _render_settings() -> None:
         from mn_molecular_design_studio.settings_storage_ui import render
         render(CURRENT_USER, STUDIO_WORKSPACE, settings, API_BASE_URL)
     elif section == "Advanced":
-        scope("This computer", "Workflow API and connection diagnostics.")
-        _api_settings(settings)
+        from mn_molecular_design_studio.settings_advanced_ui import render
+        render(CURRENT_USER, STUDIO_WORKSPACE, settings, API_BASE_URL, WORKSHOP)
 
 
 def _catalog_settings(settings):
@@ -8032,42 +8031,14 @@ def _catalog_settings(settings):
     pending(catalog_highlight_days != settings["catalog_highlight_days"])
     if st.button("Save tool catalog settings", key="settings-save-catalog"):
         try:
-            save_settings(
-                {**settings, "catalog_highlight_days": int(catalog_highlight_days)},
-                STUDIO_WORKSPACE,
-            )
+            from mn_molecular_design_studio.settings_storage import update_settings
+            update_settings(STUDIO_WORKSPACE, {"catalog_highlight_days": int(catalog_highlight_days)})
             st.session_state["settings-catalog-saved"] = True
             st.rerun()
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             st.error(f"Could not save tool catalog settings: {exc}")
     if st.session_state.pop("settings-catalog-saved", False):
         st.success("Tool catalog settings saved.")
-
-
-def _api_settings(settings):
-    from mn_molecular_design_studio.settings_ui import pending
-    from mn_molecular_design_studio.settings_health import api_report
-    from mn_molecular_design_studio.release import release_info
-    api = api_report(API_BASE_URL)
-    if not api:
-        st.warning("Workflow API unavailable. Check the address and service on this computer.")
-    elif any(api.get(key) != value for key, value in release_info().items()):
-        st.warning("Studio and the workflow API are on different versions. Check both installations.")
-    else:
-        st.caption("The workflow API matches the running Studio interface.")
-    st.subheader("Local API")
-    st.markdown(f"API address: `{API_BASE_URL}` · [Interactive API docs]({API_BASE_URL}/docs)")
-    api_address = st.text_input("Workflow API address", value=settings["api_base_url"], key="settings-api-address", disabled=bool(os.environ.get("MDS_API_BASE_URL")))
-    pending(api_address != settings["api_base_url"])
-    if os.environ.get("MDS_API_BASE_URL"):
-        st.caption("The API address is supplied by the launch environment.")
-    elif st.button("Save API address", key="settings-save-api"):
-        try:
-            save_settings({**settings, "api_base_url": api_address}, STUDIO_WORKSPACE)
-            st.rerun()
-        except (OSError, ValueError) as exc:
-            st.error(str(exc))
-    st.caption("The API currently accepts requests from this computer only.")
 
 
 page = st.session_state["page"]

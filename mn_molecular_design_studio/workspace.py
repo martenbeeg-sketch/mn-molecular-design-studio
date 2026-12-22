@@ -7,11 +7,11 @@ import json
 from contextlib import contextmanager
 import os
 import uuid
-from urllib.parse import urlsplit
 from datetime import datetime, timezone
 from pathlib import Path
 
 from mn_molecular_design_studio.cluster.replication import identity_edit
+from mn_molecular_design_studio.service_address import service_address
 
 STUDIO_SOURCE_KEY = "molecular_design_studio"
 STUDIO_SOURCE_ID = "mn-molecular-design-studio"
@@ -121,10 +121,7 @@ def save_settings(settings: dict, home: Path | None = None) -> dict:
     elif not reference_directory.is_dir():
         raise ValueError("The model reference files path must be a directory.")
     with edit_settings(workspace) as payload:
-        api_url = str(settings.get("api_base_url") or payload.get("api_base_url") or "http://127.0.0.1:8766").rstrip("/")
-        parsed = urlsplit(api_url)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path:
-            raise ValueError("Enter an HTTP API address with a hostname and optional port, such as http://127.0.0.1:8766.")
+        api_url = service_address(settings.get("api_base_url", payload.get("api_base_url", "http://127.0.0.1:8766")))
         payload.update(
             {
                 "results_directory": str(results_directory),
