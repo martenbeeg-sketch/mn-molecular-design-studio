@@ -196,7 +196,10 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         project_history_ui.render(user, project, projects, activity)
         return
     if section == "Manage":
-        _management(user, item, data, coordinator, on_archive, read_only, on_results)
+        from . import project_team_ui
+        project_team_ui.render(user, project, on_rename=on_rename, read_only=read_only)
+        with st.expander("Archive and cleanup", expanded=bool(project.get("archived_at"))):
+            _management(user, item, data, coordinator, on_archive, read_only, on_results)
         return
     if section == "Pipelines":
         from . import project_work_ui
@@ -233,6 +236,9 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
                 if st.button("Pipeline library", icon=":material/account_tree:", key="projects-pipelines", disabled=not writable):
                     launch_workspace("pipelines", selected)
 
+    if notes := (project.get("entity_properties") or {}).get("notes"):
+        with st.expander("Shared project notes"):
+            st.text(notes)
     if activity["logical_runs"]:
         choice = project_browser.render({selected: item}, viewer, recent_only=True)
         if choice:

@@ -586,6 +586,20 @@ def accessible_project_ids(user: dict[str, Any]) -> list[str]:
     return [str(row["project_id"]) for row in rows]
 
 
+def project_team(user, project_id):
+    """Expose display names only for active members of this accessible project."""
+    if not project_id or not user.get("id") or user.get("disabled"):
+        raise PermissionError("An active account and project are required.")
+    require_project_access(user, project_id)
+    with _read_connection() as connection:
+        members = connection.execute(
+            "SELECT u.id, u.display_name FROM users u JOIN project_memberships m ON u.id=m.user_id "
+            "WHERE m.project_id=? AND u.disabled=0 AND u.role!='admin' ORDER BY u.display_name COLLATE NOCASE",
+            (project_id,),
+        ).fetchall()
+    return {row["id"]: row["display_name"] for row in members}
+
+
 def project_member_ids(project_id: str) -> list[str]:
     with _read_connection() as connection:
         rows = connection.execute(
