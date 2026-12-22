@@ -1,9 +1,8 @@
 """One audience for Datasets, tool pickers and deferred pipeline selections."""
-from types import SimpleNamespace
 
 import pytest
 
-from mn_molecular_design_studio import dataset_picker as picker, dataset_structure_input, datasets, workspace
+from mn_molecular_design_studio import dataset_picker as picker, dataset_structure_input, datasets
 from mn_molecular_design_studio import pipeline_saved_inputs as pipeline
 from mn_molecular_design_studio.database_selections import freeze_protein_selection
 from mn_molecular_design_studio.engine.workflow_engine.core import jobs
@@ -50,9 +49,7 @@ def test_sequences_and_structures_resolve_the_same_grant_until_confirmation(data
     a, b = projects()
     owner = dict(USER, _cluster_project_ids=[a, b])
     reader = dict(OTHER, _cluster_project_ids=[a, b])
-    monkeypatch.setattr(jobs, "create_job", lambda *args: SimpleNamespace(run_dir=tmp_path))
-    monkeypatch.setattr(jobs, "finish_job", lambda *args: None)
-    monkeypatch.setattr(workspace, "mark_studio_job", lambda *args, **kwargs: None)
+    monkeypatch.setattr(jobs, "runs_root", lambda: tmp_path)
     gid = database.create_group(owner, "Targets", origin=datasets.input_origin(owner))
     with database.connection() as connection:
         database._put(connection, gid, _record(files=[{"name": "sample.pdb", "content": b"coordinates"}]))
@@ -71,8 +68,8 @@ def test_sequences_and_structures_resolve_the_same_grant_until_confirmation(data
         proteins = picker.options(database, reader, project, "protein")
         assert len(proteins) == 2
     memberships = {row["molecule_id"]: gid for row in proteins.values()}
-    freeze_protein_selection(database, reader, list(memberships), b, memberships=memberships)
-    assert (tmp_path / "selection_snapshot.json").exists()
+    source = freeze_protein_selection(database, reader, list(memberships), b, memberships=memberships)
+    assert (source / "selection_snapshot.json").exists()
     _share(database, group, "personal", actor=owner)
     assert not picker.options(database, reader, a, "structure")
     with pytest.raises(PermissionError):

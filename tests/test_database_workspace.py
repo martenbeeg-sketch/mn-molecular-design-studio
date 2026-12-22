@@ -225,15 +225,21 @@ def test_collection_removal_confirmation_is_bound_to_the_exact_selection(databas
 
 
 def test_selected_molecules_keep_export_and_tool_reuse(database, monkeypatch):
+    from mn_molecular_design_studio import tool_presets_ui
+    monkeypatch.setattr(tool_presets_ui, "current_preset", lambda actor: {"nodes": ["compound_set_input"]})
+    monkeypatch.setattr(tool_presets_ui, "tile_rows", lambda preset: ([{"workflow_ids": ["ligand.docking.vina"]}], 1))
+    projects = [{"id": "p", "name": "Course"}]
     saved = _library(database)
     entries = [{"result": {"molecule_id": molecule_id}} for molecule_id in saved["molecule_ids"]]
     app = AppTest.from_string("from pathlib import Path\n"
         "from mn_molecular_design_studio.data_browser import ReadOnlyLibrary\n"
         "from mn_molecular_design_studio.database_actions_ui import render_selection_actions\n"
-        f"render_selection_actions(ReadOnlyLibrary(Path({str(database.root)!r})), {USER!r}, [], {entries!r})").run()
+        f"render_selection_actions(ReadOnlyLibrary(Path({str(database.root)!r})), {USER!r}, {projects!r}, {entries!r})").run()
     app.button(key="data-browser-selection-actions").click().run()
     assert not app.exception
-    assert app.selectbox(key="database-use-tool").options[:3] == ["AutoDock Vina", "GNINA", "Uni-Dock Pro"]
+    assert app.selectbox(key="database-use-tool").options == ["AutoDock Vina"]
+    assert app.selectbox(key="database-use-pipeline").options == ["Compounds · SMILES"]
+    assert app.selectbox(key="database-use-project").value == "p"
     app.button(key="data-browser-molecule-export-prepare").click().run()
     assert not app.exception
     assert any(item.label == "Download CSV" for item in app.get("download_button"))

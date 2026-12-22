@@ -20,7 +20,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from mn_molecular_design_studio.auth import job_scope_sql
+from mn_molecular_design_studio import selection_inputs
+from mn_molecular_design_studio.auth import job_scope_sql, job_in_scope
 from mn_molecular_design_studio.engine.workflow_engine.core.job_identity import job_display_tool, job_name, job_tool
 
 _SCHEMA_LOCK = threading.Lock()
@@ -540,7 +541,7 @@ def _upsert(root: Path, run_dir: Path, *, refresh_artifacts: bool, catalog: Path
     catalog = catalog or _catalog_for_results(root)
     run_dir = run_dir.expanduser().resolve()
     relative = run_dir.relative_to(root).as_posix()
-    if len(Path(relative).parts) < 2:
+    if len(Path(relative).parts) < 2 or Path(relative).parts[0] == selection_inputs.GROUP:
         return
     root_id = _root_id(root)
     task_group, run_id = run_dir.parent.name, run_dir.name
@@ -1065,6 +1066,8 @@ def job_paths_for_reference(reference: str) -> list[Path]:
 def get_job_access_record(task_group: str, run_id: str) -> dict[str, Any] | None:
     """Read the catalog identity fields used to authorize a particular run."""
     root = _results_root()
+    if task_group == selection_inputs.GROUP:
+        return selection_inputs.access_record(root, run_id)
     _reconcile_for_read(root)
     with _connection() as connection:
         row = connection.execute(
@@ -1087,6 +1090,11 @@ def path_is_within_accessible_job(
     if access_admin:
         return True
     root = _results_root()
+    private = root.resolve() / selection_inputs.GROUP
+    if selected_path.is_relative_to(private):
+        parts = selected_path.relative_to(private).parts
+        record = selection_inputs.access_record(root, parts[0]) if parts else None
+        return bool(record and job_in_scope(record, access_owner_id, accessible_project_ids or []))
     _reconcile_for_read(root)
     scope, values = job_scope_sql("j", access_owner_id, accessible_project_ids)
     with _connection() as connection:

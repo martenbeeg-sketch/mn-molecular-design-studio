@@ -1,79 +1,115 @@
 """Frozen Database selections passed to the existing tool input pages."""
 from __future__ import annotations
+from pathlib import Path
 import hashlib
 import uuid
+
+from . import selection_inputs
 
 from mn_molecular_design_studio.md_repetition import MD_WORKFLOWS
 
 
-def freeze_protein_selection(database, user, ids, project_id, *, name="Database selection", memberships=None):
-    from pathlib import Path
+def _records(database, user, ids, structures):
+    # A browser result can have multiple models. Its default evaluation or
+    # most recent group need not be the one selected in the viewer.
+    if structures is None or getattr(database, "input_only", False):
+        return database.list_molecules(user, molecule_ids=ids, limit=len(ids), collection="all")["items"]
+    import json
+    records = database.molecules_by_ids(user, ids)
+    with database.connection() as connection:
+        files = database.selection_structures(connection, user, [sid for sid in structures.values() if sid])
+    for row in records:
+        file = files.get(structures.get(row["id"]))
+        if file and file["molecule_id"] != row["id"]:
+            raise ValueError("This structure no longer matches the selected molecule.")
+        row["structures"] = [{**file, "context": json.loads(file["context"])}] if file else []
+    return records
+
+
+def _structure(record, structures, *, required=False):
+    """None in an explicit selection means the user deselected coordinates."""
+    identifier = record["id"]
+    requested = structures.get(identifier) if structures is not None else None
+    files = [row for row in (record.get("representations") or record["structures"]) if row["format"] in {"pdb", "ent", "cif", "mmcif"}]
+    if structures is not None and requested is None:
+        files = []
+    elif requested:
+        files = [row for row in files if row["id"] == requested]
+    if requested == "" or len(files) > 1:
+        raise ValueError(f"Choose one structure version for {record['name']} before continuing.")
+    if not files and (required or requested):
+        raise ValueError(f"Choose an available PDB or mmCIF structure for {record['name']}.")
+    return files[0] if files else None
+
+
+def selected_members(database, user, ids, project_id, memberships):
+    from collections import defaultdict
+    from mn_molecular_design_studio import datasets
+
+    groups = {g["id"]: g for g in datasets.catalog(database, user)
+              if datasets.in_scope(g, user, project_id)}
+    members = defaultdict(list)
+    for identifier in ids:
+        group_id = memberships.get(identifier)
+        if group_id not in groups:
+            raise PermissionError("A selected dataset is no longer available.")
+        members[group_id].append(identifier)
+    scoped = {}
+    for group_id, identifiers in members.items():
+        view = datasets.DatasetView(database, group_id, saved_results=groups[group_id]["source_kind"] == "results")
+        scoped.update({row["id"]: row for row in view.molecules_by_ids(user, identifiers)})
+    return [scoped[identifier] for identifier in ids]
+
+
+def freeze_protein_selection(database, user, ids, project_id, *, name="Database selection", memberships=None, structures=None):
     import shutil
     from mn_molecular_design_studio.auth import require_project_access
-    from mn_molecular_design_studio.engine.workflow_engine.core.jobs import create_job, finish_job, write_json
+    from mn_molecular_design_studio.engine.workflow_engine.core.jobs import write_json
     from mn_molecular_design_studio.engine.workflow_engine.core.candidates import write_candidates
-    from mn_molecular_design_studio.workspace import mark_studio_job
     require_project_access(user, project_id)
     if memberships is None:
-        records = database.list_molecules(user, molecule_ids=ids, limit=100_000)["items"]
+        records = _records(database, user, ids, structures)
     else:
-        from collections import defaultdict
-        from mn_molecular_design_studio import datasets
-
-        groups = {g["id"]: g for g in datasets.catalog(database, user)
-                  if datasets.in_scope(g, user, project_id)}
-        members = defaultdict(list)
-        for identifier in ids:
-            group_id = memberships.get(identifier)
-            if group_id not in groups:
-                raise PermissionError("A selected dataset is no longer available.")
-            members[group_id].append(identifier)
-        scoped = {}
-        for group_id, identifiers in members.items():
-            view = datasets.DatasetView(database, group_id, saved_results=groups[group_id]["source_kind"] == "results")
-            scoped.update({row["id"]: row for row in view.molecules_by_ids(user, identifiers)})
-        records = [scoped[identifier] for identifier in ids]
+        records = selected_members(database, user, ids, project_id, memberships)
     by_id = {row["id"]: row for row in records}
     if set(ids) != set(by_id):
         raise PermissionError("Some selected molecules are inaccessible.")
     if any(not any(component["type"] == "protein" for component in row["components"]) for row in records):
         raise ValueError("A protein pipeline selection must contain protein molecules or complexes.")
-    job = create_job("molecule-selections", "molecule_selection", "database_selection", {},
-                     {"job_name": name, "molecule_ids": ids, "selection_type": "protein_candidates/v1"})
-    candidates = []
-    for identifier in ids:
-        record = by_id[identifier]
-        proteins = [row for row in record["components"] if row["type"] == "protein"]
-        lead = next((row for row in proteins if row.get("role") in {"lead", "binder"}), proteins[0])
-        structures = [row for row in record["structures"] if row["format"] in {"pdb", "ent", "cif", "mmcif"}]
-        path = None
-        if structures:
-            source = database.structure_file(user, structures[0]["id"])
-            path = job.run_dir / "artifacts/structures" / (identifier + source.suffix)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, path)
-        candidates.append({"candidate_id": identifier, "source_tool": "database_selection", "stage": "generation.backbone_sequence",
-                           "binder_sequence": lead["sequence"], "binder_chains": [lead["chain"]],
-                           "target_chains": [row["chain"] for row in record["components"] if row["chain"] != lead["chain"]],
-                           "complex_pdb": str(path) if path else None, "binder_pdb": str(path) if path and len(record["components"]) == 1 else None,
-                           "metrics": {"library_selection": True}, "raw_metadata": {
-                               "studio_molecule_id": identifier, "name": record["name"],
-                               "metadata": record.get("metadata") or {}, "components": record["components"],
-                           },
-                           "parents": [{"molecule_id": identifier}]})
-    write_json(job.run_dir / "selection_snapshot.json", {"schema_version": 1, "owner_id": user["id"], "project_id": project_id,
-               "molecule_ids": ids, "molecules": [{"id": row["id"], "name": row["name"],
-                                                     "metadata": row.get("metadata") or {},
-                                                     "components": row["components"]} for row in records]})
-    write_candidates(job.run_dir, "database_selection", candidates)
-    finish_job(job.run_dir, True, {"outputs": {"selection": "selection_snapshot.json"}, "metrics": {"molecule_count": len(ids)}})
-    mark_studio_job({"run_dir": str(job.run_dir)}, project_id=project_id, owner_id=user["id"])
-    return job.run_dir
+    with selection_inputs.stage(user, project_id, name) as directory:
+        candidates = []
+        for identifier in ids:
+            record = by_id[identifier]
+            proteins = [row for row in record["components"] if row["type"] == "protein"]
+            lead = next((row for row in proteins if row.get("role") in {"lead", "binder"}), proteins[0])
+            structure = _structure(record, structures)
+            path = None
+            if structure:
+                source = database.structure_file(user, structure["id"], materialize=True)
+                path = directory / "artifacts/structures" / (identifier + source.suffix)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, path)
+            candidates.append({"candidate_id": identifier, "source_tool": "database_selection", "stage": "generation.backbone_sequence",
+                               "binder_sequence": lead["sequence"], "binder_chains": [lead["chain"]],
+                               "target_chains": [row["chain"] for row in record["components"] if row["chain"] != lead["chain"]],
+                               "complex_pdb": str(path) if path else None, "binder_pdb": str(path) if path and len(record["components"]) == 1 else None,
+                               "metrics": {"library_selection": True}, "raw_metadata": {
+                                   "studio_molecule_id": identifier, "name": record["name"],
+                                   "structure_id": structure["id"] if structure else None,
+                                   "metadata": record.get("metadata") or {}, "components": record["components"],
+                               },
+                               "parents": [{"molecule_id": identifier}]})
+        write_json(directory / "selection_snapshot.json", {"schema_version": 1, "owner_id": user["id"], "project_id": project_id,
+                   "molecule_ids": ids, "structure_ids": {c["candidate_id"]: c["raw_metadata"]["structure_id"] for c in candidates},
+                   "molecules": [{"id": row["id"], "name": row["name"],
+                                                         "metadata": row.get("metadata") or {},
+                                                         "components": row["components"]} for row in records]})
+        write_candidates(directory, "database_selection", candidates)
+    return directory
 
 
 def freeze_ligand_selection(database, user, ids, project_id, *, structures=None):
-    """Stage selected poses with their verified receptors as one Results source."""
-    from pathlib import Path
+    """Stage the exact selected poses and their verified receptors privately."""
     import shutil
 
     from rdkit import Chem
@@ -82,23 +118,23 @@ def freeze_ligand_selection(database, user, ids, project_id, *, structures=None)
     from mn_molecular_design_studio.bound_docking import is_bound_pose, pose_molecule
     from mn_molecular_design_studio.data_browser import saved_receptor_file
     from mn_molecular_design_studio.engine.workflow_engine.core.candidates import write_candidates
-    from mn_molecular_design_studio.engine.workflow_engine.core.jobs import create_job, finish_job, write_json
+    from mn_molecular_design_studio.engine.workflow_engine.core.jobs import write_json
     from mn_molecular_design_studio.evaluations import file_digest
-    from mn_molecular_design_studio.workspace import mark_studio_job
 
-    database = getattr(database, "database", database)
+    if structures is None:
+        database = getattr(database, "database", database)
     require_project_access(user, project_id)
     if not ids or len(ids) != len(set(ids)):
         raise ValueError("Select one or more distinct molecules.")
-    rows = database.list_molecules(user, molecule_ids=ids, limit=len(ids), collection="all")["items"]
+    rows = _records(database, user, ids, structures)
     if {row["id"] for row in rows} != set(ids):
         raise PermissionError("Some selected molecules are inaccessible.")
     sources = []
     for row in rows:
         selected = (structures or {}).get(row["id"])
-        if selected == "":
+        if structures is not None and not selected:
             raise ValueError(f"Select one saved pose for {row['name']} before opening the analysis.")
-        choices = [item for item in row["structures"] if (not selected or item["id"] == selected)
+        choices = [item for item in (row.get("representations") or row["structures"]) if (not selected or item["id"] == selected)
                    and (is_bound_pose(item) or item["format"] in {"pdb", "ent", "cif", "mmcif"})]
         ligands = [item for item in row["components"] if item.get("type") == "small_molecule" and item.get("smiles")]
         proteins = [item for item in row["components"] if item.get("type") == "protein"]
@@ -106,7 +142,7 @@ def freeze_ligand_selection(database, user, ids, project_id, *, structures=None)
             raise ValueError(f"{row['name']} needs one exact saved pose and one ligand with a recorded chemical graph.")
         structure, ligand = choices[0], ligands[0]
         path = database.structure_file(user, structure["id"], materialize=True)
-        receptor = saved_receptor_file(database, user, structure) if not proteins and is_bound_pose(structure) else None
+        receptor = saved_receptor_file(getattr(database, "database", database), user, structure) if not proteins and is_bound_pose(structure) else None
         if receptor is None and not proteins:
             raise ValueError(f"{row['name']} needs saved receptor coordinates.")
         pose_smiles = ligand["smiles"]
@@ -116,61 +152,58 @@ def freeze_ligand_selection(database, user, ids, project_id, *, structures=None)
             pose_smiles = prepared_pdbqt_smiles(path, pose_smiles)
         pose = pose_molecule(path, structure["context"], pose_smiles) if receptor else None
         sources.append((row, structure, ligand, path, receptor, pose, pose_smiles))
-    job = create_job("molecule-selections", "molecule_selection", "database_selection", {},
-                     {"job_name": "Saved ligand poses", "molecule_ids": ids, "selection_type": "ligand_poses/v1"})
-    staged = job.run_dir / "artifacts/structures"
-    staged.mkdir(parents=True)
-    receptors = {}
-    candidates = []
-    for row, structure, ligand, path, receptor, pose, pose_smiles in sources:
-        identifier = row["id"]
-        target = None
-        if receptor:
-            receptor_digest = file_digest(receptor)
-            if receptor_digest not in receptors:
-                target = staged / (receptor_digest + ".pdb")
-                shutil.copyfile(receptor, target)
-                receptors[receptor_digest] = target
-            target = receptors[receptor_digest]
-            local = staged / (identifier + ".sdf")
-            with Chem.SDWriter(str(local)) as writer:
-                writer.write(pose)
-        else:
-            local = staged / (identifier + Path(path).suffix)
-            shutil.copyfile(path, local)
-        candidates.append({"candidate_id": identifier, "source_tool": "database_selection", "stage": "analysis",
-            "complex_pdb": str(local), "target_pdb": str(target) if target else None,
-            "raw_metadata": {"studio_molecule_id": identifier, "compound_id": identifier,
-                "compound_name": row["name"], "ligand_smiles": pose_smiles,
-                "source_ligand_smiles": ligand["smiles"],
-                "components": [{**item, "smiles": pose_smiles} if item is ligand else item for item in row["components"]],
-                "saved_pose": {"group_id": structure["group_id"], "structure_id": structure["id"],
-                               "structure_sha256": file_digest(path)}}})
-    write_json(job.run_dir / "selection_snapshot.json", {"schema_version": 1, "owner_id": user["id"],
-        "project_id": project_id, "molecule_ids": ids, "selection_type": "ligand_poses/v1"})
-    write_candidates(job.run_dir, "database_selection", candidates)
-    finish_job(job.run_dir, True, {"outputs": {"selection": "selection_snapshot.json"},
-                                 "metrics": {"molecule_count": len(ids)}})
-    mark_studio_job({"run_dir": str(job.run_dir)}, project_id=project_id, owner_id=user["id"])
-    return job.run_dir
+    with selection_inputs.stage(user, project_id, "Saved ligand poses") as directory:
+        staged = directory / "artifacts/structures"
+        staged.mkdir(parents=True)
+        receptors = {}
+        candidates = []
+        for row, structure, ligand, path, receptor, pose, pose_smiles in sources:
+            identifier = row["id"]
+            target = None
+            if receptor:
+                receptor_digest = file_digest(receptor)
+                if receptor_digest not in receptors:
+                    target = staged / (receptor_digest + ".pdb")
+                    shutil.copyfile(receptor, target)
+                    receptors[receptor_digest] = target
+                target = receptors[receptor_digest]
+                local = staged / (identifier + ".sdf")
+                with Chem.SDWriter(str(local)) as writer:
+                    writer.write(pose)
+            else:
+                local = staged / (identifier + Path(path).suffix)
+                shutil.copyfile(path, local)
+            candidates.append({"candidate_id": identifier, "source_tool": "database_selection", "stage": "analysis",
+                "complex_pdb": str(local), "target_pdb": str(target) if target else None,
+                "raw_metadata": {"studio_molecule_id": identifier, "compound_id": identifier,
+                    "compound_name": row["name"], "ligand_smiles": pose_smiles,
+                    "source_ligand_smiles": ligand["smiles"],
+                    "components": [{**item, "smiles": pose_smiles} if item is ligand else item for item in row["components"]],
+                    "saved_pose": {"group_id": structure["group_id"], "structure_id": structure["id"],
+                                   "structure_sha256": file_digest(path)}}})
+        write_json(directory / "selection_snapshot.json", {"schema_version": 1, "owner_id": user["id"],
+            "project_id": project_id, "molecule_ids": ids, "selection_type": "ligand_poses/v1"})
+        write_candidates(directory, "database_selection", candidates)
+    return directory
 
 
 def open_in_pipeline(database, user, ids, project_id, *, ligand_poses=False, structures=None):
-    import streamlit as st
     from mn_molecular_design_studio import pipeline_graph
     source = (freeze_ligand_selection(database, user, ids, project_id, structures=structures) if ligand_poses
-              else freeze_protein_selection(database, user, ids, project_id))
+              else freeze_protein_selection(database, user, ids, project_id, structures=structures))
     title = "Saved ligand poses" if ligand_poses else "Database selection"
     graph = {"schema_version": pipeline_graph.SCHEMA, "id": uuid.uuid4().hex, "name": title, "nodes": [
         {"id": "database-input", "type": "studio", "position": {"x": 100, "y": 100}, "data": {"kind": "molecule_source", "label": title, "params": {"source_run_dir": str(source)}}},
         {"id": "database-results", "type": "studio", "position": {"x": 600, "y": 100}, "data": {"kind": "results", "label": "Results", "params": {}}}],
         "edges": [{"id": "database-edge", "source": "database-input", "sourceHandle": "out", "target": "database-results", "targetHandle": "in"}],
         "viewport": {"x": 0, "y": 0, "zoom": 1}}
-    prefix = f"visual-pipeline-{project_id}"
-    st.session_state[prefix + "-graph"] = pipeline_graph.clean_graph(graph)
-    st.session_state[prefix + "-reset"] = uuid.uuid4().hex
-    st.session_state[prefix + "-name"] = title
-    st.session_state[prefix + "-view"] = "editor"
+    queue_pipeline(project_id, pipeline_graph.clean_graph(graph))
+
+
+def queue_pipeline(project_id, graph):
+    import streamlit as st
+    st.session_state.pop("visual-pipeline-shared-template-open", None)
+    st.session_state["pipeline-pending-draft"] = {"project_id": project_id, "graph": graph}
     st.session_state.setdefault("project-pending-selection", {})["visual-pipeline-project-id"] = project_id
     st.session_state["pipeline-workspace-view"] = "Node canvas"
     st.session_state["page"] = "Pipelines"
@@ -240,11 +273,33 @@ def open_in_tool(database, user, ids, workflow, project_id, *, structures=None, 
     if workflow in MD_WORKFLOWS:
         if len(ids) != 1:
             raise ValueError("Select one bound docking pose for MD.")
-        open_bound_pose_in_md(database, user, ids[0], workflow, project_id)
+        sid = (structures or {}).get(ids[0])
+        if structures is not None and not sid:
+            raise ValueError("Choose exactly one saved pose before continuing.")
+        open_bound_pose_in_md(database, user, ids[0], workflow, project_id, structure_id=sid)
         return
-    rows = database.molecules_by_ids(user, ids)
+    if workflow == "structure-input" or workflow.endswith(":receptor"):
+        rows = _records(database, user, ids, structures)
+    else:
+        rows = database.molecules_by_ids(user, ids)
+    if workflow in {"compounds-input", "structure-input", "sequence-input"}:
+        from . import dataset_handoff_ui as handoff
+        if workflow == "compounds-input":
+            snapshot = database.compound_snapshot(user, ids, name="Selected compounds", project_id=project_id)
+            graph = handoff.input_graph("Selected compounds", [
+                ("compound_set_input", {"compound_set_file": snapshot["path"]}, None)])
+        elif workflow == "structure-input":
+            records = [{"molecule_id": row["id"], "structure_id": _structure(row, structures, required=True)["id"]}
+                       for row in rows]
+            graph = handoff.pipeline_inputs(database, user, project_id, "Selected structures", {"structure": records})
+        else:
+            records = [{"name": row["name"], "sequence": ":".join(
+                c["sequence"] for c in row["components"] if c["type"] == "protein")} for row in rows]
+            graph = handoff.pipeline_inputs(database, user, project_id, "Selected sequences", {"protein": records})
+        queue_pipeline(project_id, graph)
+        return
     if workflow == "pipeline":
-        open_in_pipeline(database, user, ids, project_id)
+        open_in_pipeline(database, user, ids, project_id, structures=structures)
         return
     if workflow == "ligand-pose-pipeline":
         open_in_pipeline(database, user, ids, project_id, ligand_poses=True, structures=structures)
@@ -269,7 +324,7 @@ def open_in_tool(database, user, ids, workflow, project_id, *, structures=None, 
         source = (
             freeze_ligand_selection(database, user, ids, project_id, structures=structures)
             if quality_workflows[workflow]["kind"] == "ligand"
-            else freeze_protein_selection(database, user, ids, project_id)
+            else freeze_protein_selection(database, user, ids, project_id, structures=structures)
         )
         reference = source.parent.name + "/" + source.name
         st.session_state["quality-source-selection-" + workflow] = {"reference": reference, "label": f"Database selection · {len(ids)} molecules", "row": {"run_dir": str(source)}}
@@ -300,11 +355,9 @@ def open_in_tool(database, user, ids, workflow, project_id, *, structures=None, 
         workflow = workflow.removesuffix(":receptor")
         state = {}
         if receptor:
-            record = database.list_molecules(user, molecule_ids=ids)["items"][0]
-            structure = next((row for row in record["structures"] if row["format"] in {"pdb", "ent", "cif", "mmcif"}), None)
-            if structure is None:
-                raise ValueError("This molecule has no receptor structure usable by the selected tool.")
-            receptor_id = structure["id"]
+            if len(rows) != 1:
+                raise ValueError("Choose a single receptor.")
+            receptor_id = _structure(rows[0], structures, required=True)["id"]
         if receptor_id:
             state["vina-target-path"] = str(database.structure_file(user, receptor_id, materialize=True))
         if not receptor:
@@ -334,7 +387,9 @@ def open_bound_pose_in_md(database, user, molecule_id, workflow, project_id, *, 
     if workflow not in MD_WORKFLOWS:
         raise ValueError("Choose OpenMM or GROMACS for bound-pose MD.")
     require_project_access(user, project_id)
-    prepared = prepare_bound_inputs(database, user, molecule_id, structure_id=structure_id)
+    if structure_id and getattr(database, "input_only", False):
+        database.structure_file(user, structure_id)
+    prepared = prepare_bound_inputs(getattr(database, "database", database), user, molecule_id, structure_id=structure_id)
     st.session_state["database-pending-md-selection"] = {**prepared, "workflow": workflow, "project_id": project_id}
     st.session_state.setdefault("project-pending-selection", {})[f"ligand-tool-{workflow}-project-id"] = project_id
     st.session_state["selected_workflow"] = workflow

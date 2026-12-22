@@ -221,6 +221,10 @@ def render_surface_overlay(user, record, structure_id, path, height, links, proj
                      width="stretch")
 
     if chosen and not read_only_workspace():
+        from . import tool_presets_ui
+        preset = tool_presets_ui.current_preset(user)
+        if preset is not None and "target" not in preset["nodes"]:
+            return True
         names = {project["id"]: project["name"] for project in projects if project_writable(project)}
         preferred = next((link["project_id"] for link in latest.values() if link["project_id"] in names), None)
         project = st.selectbox("Pipeline project", list(names), index=list(names).index(preferred) if preferred else None,

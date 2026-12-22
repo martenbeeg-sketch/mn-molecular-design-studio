@@ -2089,6 +2089,32 @@ def _decision_event(event, owner_id, graph, execution):
     return response
 
 
+def _confirm_incoming(prefix, project_id, graph, saved, pending, submit_api):
+    """Stop before changing a canvas that has edits outside the saved revision."""
+    from .project_work_ui import _unsaved
+
+    if not graph or not _unsaved(prefix, graph, saved):
+        return True
+    with st.container(border=True):
+        st.subheader("Keep your current edits?")
+        st.write(f"“{graph['name']}” has unsaved changes. Opening “{pending['graph']['name']}” "
+                 "will replace this canvas.")
+        if project_id and st.button("Save changes and open", type="primary", key=prefix + "-save-before-open"):
+            try:
+                _save_draft(prefix, project_id, graph, submit_api)
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+                st.error(f"Could not save your edits. Your canvas is still open. {exc}")
+            else:
+                return True
+        if st.button("Keep editing current canvas", key=prefix + "-keep-before-open"):
+            st.session_state.pop("pipeline-pending-draft", None)
+            st.session_state[prefix + "-view"] = "editor"
+            st.rerun()
+        if st.button("Discard edits and open", key=prefix + "-discard-before-open"):
+            return True
+    return False
+
+
 def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jobs,
                             read_only_projects=(), execution_available=True, search_cluster_runs=None,
                             library_catalog_available=True, save_project_selector=None, can_edit_templates=False,
@@ -2166,7 +2192,9 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
         else:
             st.caption("No saved pipelines in this project.")
         return
-    if not opened_template and opening_link:
+    pending = st.session_state.get("pipeline-pending-draft")
+    incoming = not opened_template and pending and pending["project_id"] == project_id
+    if not opened_template and opening_link and not incoming:
         st.session_state[request_key] = requested_pipeline
         linked = next((draft for draft in definitions if draft["graph"]["id"] == requested_pipeline), None)
         if linked:
@@ -2180,8 +2208,11 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
             _activate_graph(prefix, from_preview, _draft_revision(preview_prefix, from_preview))
     reuse_key = prefix + "-reuse"
     st.session_state.setdefault(reuse_key, True)
-    pending = st.session_state.get("pipeline-pending-draft")
-    if not opened_template and pending and pending["project_id"] == project_id:
+    if incoming:
+        current = st.session_state.get(state_key)
+        saved = next((item for item in definitions if current and item["graph"]["id"] == current["id"]), None)
+        if not _confirm_incoming(prefix, project_id, current, saved, pending, submit_api):
+            return
         _activate_graph(prefix, pending["graph"])
         st.session_state.pop("pipeline-pending-draft", None)
         if pending.get("md_record"):

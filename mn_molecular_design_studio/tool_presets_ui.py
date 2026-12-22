@@ -182,8 +182,23 @@ def workspace_view(actor):
 
 def current_preset(actor):
     """Resolve the same menu outside Tools, without rendering a second selector."""
-    doc, _, _ = _preset_context(actor)
-    return levels.view(doc, st.session_state[_KEY], current_level(), actor, _inventory())
+    doc, assignment, _ = _preset_context(actor)
+    key = st.session_state[_KEY]
+    preference = levels.preference_key(actor, key, assignment)
+    level = st.session_state.get("studio-tool-level-" + preference)
+    if level not in levels.VIEWS:
+        default = assignment["overrides"].get(key, assignment["level"])
+        level = levels.starting_view(levels.load_level(preference, default))
+    return levels.view(doc, key, level, actor, _inventory())
+
+
+def visible_workflows(actor, *, preset=None):
+    """Apply the same tile choices to new actions outside the Tools page."""
+    tiles, _ = tile_rows(current_preset(actor) if preset is None else preset)
+    visible = {workflow for tile in tiles for workflow in tile.get("workflow_ids", [])}
+    if any(tile.get("optimized_engine") == "boltz2" for tile in tiles):
+        visible.add("boltz2")
+    return visible
 
 
 def selector(*, level_column=None):

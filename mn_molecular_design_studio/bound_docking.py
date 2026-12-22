@@ -247,10 +247,13 @@ def prepare_bound_inputs(database, user, molecule_id, *, structure_id=None, pers
         raise PermissionError("This molecule is not accessible.")
     record = records[0]
     representations = record.get("representations") or record["structures"]
-    structure = next((s for s in (representations if structure_id else record["structures"])
-                      if (not structure_id or s["id"] == structure_id) and is_bound_pose(s)), None)
-    if structure is None:
+    poses = [s for s in (representations if structure_id else record["structures"])
+             if (not structure_id or s["id"] == structure_id) and is_bound_pose(s)]
+    if len(poses) > 1:
+        raise ValueError("Choose one saved docking pose for this molecule.")
+    if not poses:
         raise ValueError("Select a docking pose with its saved target receptor.")
+    structure = poses[0]
     pose = database.structure_file(user, structure["id"])
     receptor, receptor_digest, receptor_structure_id = _resolve_pose_receptor(database, user, structure)
     ligand_components = [item for item in record.get("components", [])

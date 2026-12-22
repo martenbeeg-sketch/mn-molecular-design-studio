@@ -54,7 +54,7 @@ def graph_structure_names(graph, project_id):
 
 def protein_choice(user, project_id, key):
     """Use exactly the chosen memberships when the user confirms this draft."""
-    from mn_molecular_design_studio.database_selections import freeze_protein_selection
+    from mn_molecular_design_studio.database_selections import freeze_protein_selection, selected_members
     from mn_molecular_design_studio.dataset_picker import choose
 
     if not user or not project_id:
@@ -69,7 +69,28 @@ def protein_choice(user, project_id, key):
     if len(groups) != len(rows):
         st.warning("Choose each molecule from just one dataset for this selection.")
         return None
-    return lambda: str(freeze_protein_selection(database, user, list(groups), project_id, memberships=groups))
+    try:
+        records = selected_members(database, user, list(groups), project_id, groups)
+    except (PermissionError, ValueError, OSError) as exc:
+        st.warning(str(exc))
+        return None
+    structures = {}
+    ready = True
+    for record in records:
+        versions = {s["id"]: s for s in record["structures"] if s["format"] in {"pdb", "ent", "cif", "mmcif"}}
+        mid = record["id"]
+        if len(versions) > 1:
+            labels = {sid: f"{s['label']} · {sid[-8:]}" for sid, s in versions.items()}
+            structures[mid] = st.selectbox("Structure for " + record["name"], list(versions), index=None,
+                                          format_func=labels.get, key=f"{key}-version-{groups[mid]}-{mid}")
+            ready &= bool(structures[mid])
+        else:
+            structures[mid] = next(iter(versions), None)
+    if not ready:
+        st.info("Choose the structure version to include for each molecule.")
+        return None
+    return lambda: str(freeze_protein_selection(database, user, list(groups), project_id,
+                                                memberships=groups, structures=structures))
 
 
 def compound_choice(node, user, project_id, key):

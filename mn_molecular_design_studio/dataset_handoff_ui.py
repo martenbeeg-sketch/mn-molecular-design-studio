@@ -104,6 +104,11 @@ def with_inputs(canvas, inputs):
     return pipeline_graph.clean_graph(copy)
 
 
+def sharing_notice():
+    st.caption("Preparing inputs starts no job. When you submit, project members can see the run and its "
+               "included inputs. The original dataset keeps its sharing settings.")
+
+
 def open_pipeline_button(project, *, ready):
     canvas = st.session_state.get(f"visual-pipeline-{project}-graph")
     if canvas or st.session_state.get("pipeline-pending-draft"):
@@ -126,6 +131,7 @@ def open_pipeline(project, graph):
 
 
 def _pipeline(database, user, project, group, choices, preset, *, from_results=False):
+    sharing_notice()
     allowed = []
     for kind, rows in choices.items():
         node = "target" if kind == "structure" and len(rows) == 1 else _NODES[kind]
@@ -186,6 +192,7 @@ def _tool(database, user, project, group, choices, preset, *, source_receptor=Fa
         rows = [rows[index]] if index is not None else []
     elif kind == "protein":
         st.caption("Each protein record includes its other saved molecular components. No coordinates are sent.")
+    sharing_notice()
     if st.button("Open tool", type="primary", disabled=not rows, key="reuse-tool"):
         ids = [row["molecule_id"] for row in rows]
         view = datasets.DatasetView(database, group["id"], saved_results=True,

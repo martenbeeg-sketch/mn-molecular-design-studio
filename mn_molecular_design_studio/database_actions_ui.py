@@ -322,7 +322,7 @@ def _selection_dialog(database, user, projects, entries, project_id):
                 structures[molecule_id] = ""
             else:
                 structures[molecule_id] = structure_id
-        render_use_selection(database, user, projects, ids, project_id, structures=structures,
+        render_use_selection(database, user, projects, ids, project_id, structures={**dict.fromkeys(ids), **structures},
                              selected_files=by_molecule, selected_records=members)
     if members:
         with st.expander("Export selection", icon=":material/download:"):

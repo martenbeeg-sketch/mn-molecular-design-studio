@@ -678,6 +678,8 @@ def require_project_access(user: dict[str, Any], project_id: str | None) -> None
 def job_in_scope(job: dict[str, Any], user_id: str | None, project_ids: list[str]) -> bool:
     """A project controls its jobs even when the caller created the job."""
     project_id = job.get("project_id")
+    if job.get("private_input"):
+        return bool(user_id) and user_id == job.get("owner_id") and project_id in project_ids
     if project_id not in (None, ""):
         return project_id in project_ids
     return bool(user_id) and job.get("owner_id") == user_id

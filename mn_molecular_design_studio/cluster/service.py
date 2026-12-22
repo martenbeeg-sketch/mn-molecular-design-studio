@@ -148,7 +148,8 @@ def submit_from_api(payload, user, *, request_dir, token, authorize_path, kind="
         from mn_molecular_design_studio.auth import require_job_access
         from mn_molecular_design_studio.job_catalog import get_job_access_record
         from mn_molecular_design_studio.engine.workflow_engine.services.local_automation import resolve_job
-        row = resolve_job(source)
+        from mn_molecular_design_studio import selection_inputs
+        row = resolve_job(source, include_hidden=selection_inputs.is_reference(source))
         record = get_job_access_record(row["task_group"], row["run_id"])
         require_job_access(user, record)
         if not record or record.get("project_id") != project_id:
@@ -240,7 +241,8 @@ def placement_options_from_api(payload, user, *, request_dir, token, authorize_p
         from mn_molecular_design_studio.auth import require_job_access
         from mn_molecular_design_studio.job_catalog import get_job_access_record
         from mn_molecular_design_studio.engine.workflow_engine.services.local_automation import resolve_job
-        row = resolve_job(source)
+        from mn_molecular_design_studio import selection_inputs
+        row = resolve_job(source, include_hidden=selection_inputs.is_reference(source))
         record = get_job_access_record(row["task_group"], row["run_id"])
         require_job_access(user, record)
         if not record or record.get("project_id") != project_id:
