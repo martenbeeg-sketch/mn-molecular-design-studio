@@ -137,9 +137,14 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
         st.success("Project created: " + name)
     if notice := st.session_state.pop("projects-cancel-notice", None):
         st.success(notice)
+    from . import getting_started_ui, getting_started
+    if not selected:
+        getting_started_ui.exercise_card(user, projects, directory=True)
+        getting_started_ui.welcome(user, projects, read_only=read_only)
     if not projects:
         st.session_state.pop("projects-inventory", None)
-        st.info("No accessible projects. Create a project to group your research.")
+        if read_only or getting_started.hidden(user):
+            st.info("No accessible projects. Create a project or ask your instructor for access.")
         return
     scope = (str(user.get("id") or ""), user.get("role"), tuple(sorted(str(row["id"]) for row in projects)))
     snapshot = st.session_state.get("projects-inventory")
@@ -290,6 +295,10 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
                 st.error("Could not verify project collections. Refresh before reviewing storage or cleanup.")
                 return
         if tab == "Settings & access":
+            if notice := st.session_state.pop("exercise-notice", None):
+                st.success(notice)
+            if writable:
+                getting_started_ui.editor(user, project)
             project_team_ui.render(user, project, on_rename=on_rename, read_only=read_only)
         elif tab == "Storage & archive":
             project_storage_ui.storage(user, item, coordinator, on_archive=on_archive,
@@ -317,6 +326,7 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
             linked = project_datasets(user, selected, projects)
         except (OSError, ValueError, RuntimeError, sqlite3.Error):
             st.warning("Linked datasets could not be counted. Open Datasets to check the library.")
+    getting_started_ui.exercise_card(user, [project], directory=False)
     with st.container(border=True, key="project-summary"):
         _activity_summary(activity, selected)
         with st.container(horizontal=True, vertical_alignment="center", key="project-workspaces"):
@@ -346,6 +356,13 @@ def render_projects(user, projects, *, load_inventory, on_create, on_results, on
             from .navigation import open_project_job
             st.session_state["project-origin"] = (viewer, selected)
             open_project_job(st.session_state, selected, choice[2])
+            st.rerun()
+    elif writable and linked == []:
+        st.caption("Start with a structure, a sequence or a compound collection. Your first run will appear here.")
+        if st.button("Import data for this project", key="project-first-import", icon=":material/upload:"):
+            from .navigation import request_dataset_import
+            request_dataset_import(st.session_state, project_id=selected)
+            st.session_state["project-origin"] = (viewer, selected)
             st.rerun()
     else:
         st.info("No current runs. Open Datasets to review inputs or start work in Tools or Pipelines."

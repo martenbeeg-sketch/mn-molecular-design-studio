@@ -152,6 +152,8 @@ def render_saved_selections(database, user, projects, *, compact=True):
     if not matches:
         return
     group = lookup[group_id]
+    from .getting_started_ui import exercise_hint
+    exercise_hint(user, projects, group)
     from . import dataset_handoff_ui
     with st.container(horizontal=True, vertical_alignment="center"):
         dataset_handoff_ui.buttons(database, user, projects, group_id, whole_dataset=True)

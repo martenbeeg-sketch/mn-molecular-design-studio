@@ -1001,6 +1001,14 @@ def render_datasets(user, projects, *, database=None, submit=None):
             st.subheader(group["name"], anchor=False)
             _dataset_details(database, user, projects, group, project_names, read_only=read_only, scoped=scoped_entries)
         _organisation(database, user, projects, group, project_names, read_only)
+        from .getting_started_ui import exercise_hint
+        exercise_hint(user, projects, group)
+        if st.session_state.get("practice-dataset") == selected:
+            st.info("Your practice dataset is ready. Select the records, then use the selection to preview a tool "
+                    "or pipeline. You can stop before submitting.")
+            if st.button("Finish example", key="practice-end"):
+                st.session_state.pop("practice-dataset", None)
+                st.rerun()
         if saved:
             from mn_molecular_design_studio.saved_selection_ui import _source_results
 

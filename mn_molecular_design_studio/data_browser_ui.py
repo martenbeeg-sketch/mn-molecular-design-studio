@@ -768,7 +768,8 @@ def render_data_browser(user, projects, *, database=None, workflow_schema=None, 
             from .screening_browser_ui import shortcuts
             shortcuts(groups, "", latest_only=False)
         else:
-            st.info("No saved SQL data is available yet. Import reusable inputs in Datasets, or admit passing results from a run.")
+            from .getting_started_ui import empty_browser
+            empty_browser()
         return
     cache = _cache(database)
     if mode in {"Home", "Saved selections"} and not home.get("project") and not st.session_state.get("data-browser-indexed-history"):

@@ -338,6 +338,12 @@ def render_wizard(database, user, projects, project):
     kind = st.session_state.get("molecular-import-kind", "")
     instance = st.session_state.setdefault("molecular-import-instance", uuid.uuid4().hex)
     step = st.session_state.get("molecular-import-step", 0)
+    if st.session_state.get("molecular-import-example"):
+        hints = ("Inspect the two sample rows. Each line contains a SMILES string and a name.",
+                 "Check that the two compounds were recognised, then review the import.",
+                 "Check the report, confirm you reviewed it, then choose a destination.",
+                 "Check the destination. Create a personal dataset to practice selecting inputs or close to cancel.")
+        st.caption("Guided example · " + hints[step])
     if kind == "prepared" and not step:
         st.session_state["molecular-import-source-data"] = {"method": "Prepared structure"}
         step = st.session_state["molecular-import-step"] = 1

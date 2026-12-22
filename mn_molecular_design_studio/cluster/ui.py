@@ -2993,6 +2993,10 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
     if group != "All":
         display_entries = [entry for entry in display_entries if status_group(_entry_status(entry)) == group]
 
+    if not rows and not stale and not (query or selected_tools or statuses or machine or producers) and group == "All":
+        from mn_molecular_design_studio.getting_started_ui import empty_results
+        empty_results()
+        return
     if view == "Calendar":
         from mn_molecular_design_studio.results_calendar_ui import render_results_calendar
 

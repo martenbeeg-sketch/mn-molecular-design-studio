@@ -41,6 +41,14 @@ def render_workspace_navigation(user, *, development=False):
             background: #dce7df; color: #174f35;
         }
     </style>""", unsafe_allow_html=True)
+    hints = {
+        "Projects": "Group your work, find a starting exercise and manage who can access a project.",
+        "All tools": "Find a tool for one calculation and choose inputs from Datasets.",
+        "Datasets": "Import and prepare structures, sequences and compounds to reuse in calculations.",
+        "Pipelines": "Connect steps and review the inputs before running a workflow.",
+        "My runs": "Monitor your runs, inspect outputs and choose results for further work.",
+        "Data Browser": "Compare saved results across experiments and build shortlists for reuse.",
+    }
     pages = list(WORKSPACE_PAGES)
     if user.get("role") == "admin" and not development:
         pages.append(("Users & access", ":material/manage_accounts:", "Users & access"))
@@ -52,7 +60,7 @@ def render_workspace_navigation(user, *, development=False):
         )
         # Retain the existing route and widget ID across the shorter sidebar label.
         key = "nav-all-tools" if page == "All tools" else "nav-" + label.lower().replace(" ", "-")
-        if st.button(label, key=key, icon=icon,
+        if st.button(label, key=key, icon=icon, help=hints.get(page),
                      type="primary" if active else "tertiary", use_container_width=True):
             if current == "Datasets" and page != current:
                 st.session_state.pop("dataset-import-return", None)
@@ -80,7 +88,7 @@ def render_project_return(user, projects):
         return
     viewer, pid, *source = origin
     project = next((p for p in projects if p["id"] == pid and not p.get("deleted_at")), None)
-    if viewer != user["id"] or not project:
+    if viewer != user["id"] or (not project and (pid or source != ["directory"])):
         st.session_state.pop("project-origin", None)
         return
     directory = source == ["directory"]

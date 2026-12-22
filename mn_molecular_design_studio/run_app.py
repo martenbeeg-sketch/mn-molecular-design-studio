@@ -3461,7 +3461,8 @@ def _render_runs() -> None:
         if facets["tools"]:
             st.info("No matching runs. Try another status or clear the filters.")
         else:
-            st.info("No jobs yet. Choose a workflow from All tools to get started.")
+            from mn_molecular_design_studio.getting_started_ui import empty_results
+            empty_results()
         return
 
     project_names = {str(project["id"]): str(project["name"]) for project in projects}
