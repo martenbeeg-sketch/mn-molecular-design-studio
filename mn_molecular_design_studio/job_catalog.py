@@ -26,7 +26,7 @@ from mn_molecular_design_studio.engine.workflow_engine.core.job_identity import 
 _SCHEMA_LOCK = threading.Lock()
 _RECONCILE_LOCK = threading.Lock()
 _RECONCILE_SCHEDULE_LOCK = threading.Lock()
-_RECONCILE_SCHEDULED: set[str] = set()
+_RECONCILE_SCHEDULED: set[tuple[Path, Path]] = set()
 _SCHEMA_READY_PATH: Path | None = None
 # Reconciliation stats every run directory and refreshes artifacts only when
 # inputs/results change. A short interval made large Results trees contend with
@@ -51,13 +51,23 @@ def _results_root() -> Path:
     return runs_root().expanduser().resolve()
 
 
+def _catalog_for_results(root: Path) -> Path:
+    """A pytest run tree must never be indexed outside its temporary session."""
+    path = catalog_path()
+    for parent in (root, *root.parents):
+        if re.fullmatch(r"pytest-\d+", parent.name) and parent.parent.name.startswith("pytest-of-"):
+            if not path.is_relative_to(parent):
+                raise ValueError("A pytest Results folder requires a catalog in the same test workspace.")
+            break
+    return path
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _connect() -> sqlite3.Connection:
+def _connect(path: Path) -> sqlite3.Connection:
     global _SCHEMA_READY_PATH
-    path = catalog_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(path, timeout=20)
     connection.row_factory = sqlite3.Row
@@ -76,8 +86,8 @@ def _connect() -> sqlite3.Connection:
 
 
 @contextmanager
-def _connection():
-    connection = _connect()
+def _connection(path: Path | None = None):
+    connection = _connect(path or catalog_path())
     try:
         with connection:
             yield connection
@@ -404,6 +414,7 @@ def _job_payload(
     run_dir: Path,
     *,
     cached_result_success: object = _RESULT_SUCCESS_UNSET,
+    root: Path | None = None,
 ) -> dict[str, Any]:
     metadata = _read_json(run_dir / "metadata.json")
     inputs = _read_json(run_dir / "input.json")
@@ -452,7 +463,7 @@ def _job_payload(
         identity["parent_run_id"] = Path(pipeline_parent.rstrip("/")).name
     from mn_molecular_design_studio.job_dependencies import FIELDS, projected_references
     identity.update({key: metadata[key] for key in FIELDS if key in metadata})
-    identity["dependency_refs"] = projected_references(metadata, inputs, root=_results_root())
+    identity["dependency_refs"] = projected_references(metadata, inputs, root=root or _results_root())
     for key in ("campaign_group_id", "campaign_group_name"):
         if not identity.get(key) and params.get(key):
             identity[key] = params[key]
@@ -524,8 +535,9 @@ def _artifact_rows(root: Path, run_dir: Path) -> Iterator[dict[str, Any]]:
             }
 
 
-def _upsert(root: Path, run_dir: Path, *, refresh_artifacts: bool) -> None:
+def _upsert(root: Path, run_dir: Path, *, refresh_artifacts: bool, catalog: Path | None = None) -> None:
     root = root.expanduser().resolve()
+    catalog = catalog or _catalog_for_results(root)
     run_dir = run_dir.expanduser().resolve()
     relative = run_dir.relative_to(root).as_posix()
     if len(Path(relative).parts) < 2:
@@ -534,7 +546,7 @@ def _upsert(root: Path, run_dir: Path, *, refresh_artifacts: bool) -> None:
     task_group, run_id = run_dir.parent.name, run_dir.name
     result_mtime_ns = _mtime(run_dir / "result.json")
     cached_result_success: object = _RESULT_SUCCESS_UNSET
-    with _connection() as connection:
+    with _connection(catalog) as connection:
         previous = connection.execute(
             "SELECT success, result_mtime_ns FROM jobs "
             "WHERE storage_root_id=? AND task_group=? AND run_id=?",
@@ -547,7 +559,7 @@ def _upsert(root: Path, run_dir: Path, *, refresh_artifacts: bool) -> None:
     # Result files can contain very large scientific outputs. Metadata changes
     # frequently while a run is active; don't parse an unchanged result.json on
     # every such update. Its success value is already indexed in SQLite.
-    row = _job_payload(run_dir, cached_result_success=cached_result_success)
+    row = _job_payload(run_dir, cached_result_success=cached_result_success, root=root)
     values = (
         root_id, row["task_group"], row["run_id"], relative, row["job_code"], row["job_type"], row["tool"],
         row["status"], row["queue_resource"], row["resource_allocation"], row["scheduler_wait_reason"],
@@ -564,7 +576,7 @@ def _upsert(root: Path, run_dir: Path, *, refresh_artifacts: bool) -> None:
         "queue_wait_started_at", "worker_started_at", "completed_at", "success", "hidden",
         "capacity_parent", "owner_id", "project_id", "metadata_mtime_ns", "input_mtime_ns", "result_mtime_ns", "indexed_at",
     )
-    with _connection() as connection:
+    with _connection(catalog) as connection:
         connection.execute(
             "INSERT INTO storage_roots(id, path, created_at) VALUES (?, ?, ?) ON CONFLICT(path) DO NOTHING",
             (root_id, str(root), _now()),
@@ -597,11 +609,12 @@ def _upsert(root: Path, run_dir: Path, *, refresh_artifacts: bool) -> None:
             )
 
 
-def _reconcile_locked(root: Path) -> None:
-    root = (root or _results_root()).expanduser().resolve()
+def _reconcile_locked(root: Path, catalog: Path | None = None) -> None:
+    root = root.expanduser().resolve()
+    catalog = catalog or _catalog_for_results(root)
     root.mkdir(parents=True, exist_ok=True)
     root_id = _root_id(root)
-    with _connection() as connection:
+    with _connection(catalog) as connection:
         connection.execute(
             "INSERT INTO storage_roots(id, path, created_at) VALUES (?, ?, ?) ON CONFLICT(path) DO NOTHING",
             (root_id, str(root), _now()),
@@ -641,8 +654,8 @@ def _reconcile_locked(root: Path) -> None:
             )
             old = previous.get(key)
             if old != signature:
-                _upsert(root, run_dir, refresh_artifacts=(old is None or old[1:] != signature[1:]))
-    with _connection() as connection:
+                _upsert(root, run_dir, refresh_artifacts=(old is None or old[1:] != signature[1:]), catalog=catalog)
+    with _connection(catalog) as connection:
         for group, run_id in previous.keys() - found:
             connection.execute(
                 "DELETE FROM jobs WHERE storage_root_id=? AND task_group=? AND run_id=?",
@@ -651,32 +664,38 @@ def _reconcile_locked(root: Path) -> None:
         connection.execute("UPDATE storage_roots SET last_scanned_at=? WHERE id=?", (_now(), root_id))
 
 
-def _reconcile_in_background(root: Path, root_key: str) -> None:
+def _reconcile_in_background(root: Path, catalog: Path) -> None:
     try:
         if not _RECONCILE_LOCK.acquire(blocking=False):
             return
         try:
-            _reconcile_locked(root)
+            _reconcile_locked(root, catalog)
         finally:
             _RECONCILE_LOCK.release()
     except Exception:
         _LOG.exception("Results catalog reconciliation failed for %s", root)
     finally:
         with _RECONCILE_SCHEDULE_LOCK:
-            _RECONCILE_SCHEDULED.discard(root_key)
+            _RECONCILE_SCHEDULED.discard((root, catalog))
 
 
 def reconcile(root: Path | None = None, *, wait: bool = True) -> None:
     selected_root = (root or _results_root()).expanduser().resolve()
+    _scan(selected_root, _catalog_for_results(selected_root), wait=wait)
+
+
+def _scan(selected_root: Path, catalog: Path, *, wait: bool) -> None:
+    # Resolve both paths in the caller. A background scan may outlive its
+    # workspace, and opening another connection must not redirect its writes.
     if not wait:
-        root_key = str(selected_root)
+        root_key = (selected_root, catalog)
         with _RECONCILE_SCHEDULE_LOCK:
             if root_key in _RECONCILE_SCHEDULED:
                 return
             _RECONCILE_SCHEDULED.add(root_key)
         thread = threading.Thread(
             target=_reconcile_in_background,
-            args=(selected_root, root_key),
+            args=root_key,
             name="studio-results-catalog",
             daemon=True,
         )
@@ -694,21 +713,22 @@ def reconcile(root: Path | None = None, *, wait: bool = True) -> None:
     if not _RECONCILE_LOCK.acquire(blocking=False):
         return
     try:
-        _reconcile_locked(selected_root)
+        _reconcile_locked(selected_root, catalog)
     finally:
         _RECONCILE_LOCK.release()
 
 
 def _reconcile_for_read(root: Path) -> None:
     """Keep read paths responsive when a populated catalog needs refreshing."""
-    with _connection() as connection:
+    catalog = _catalog_for_results(root)
+    with _connection(catalog) as connection:
         indexed = connection.execute(
             "SELECT 1 FROM jobs WHERE storage_root_id=? LIMIT 1", (_root_id(root),)
         ).fetchone()
     # A first index must be visible to the caller. Once the catalog has a
     # usable snapshot, refresh it off-thread so a large Results tree cannot
     # block the UI/API request that triggered the refresh.
-    reconcile(root, wait=indexed is None)
+    _scan(root, catalog, wait=indexed is None)
 
 
 def update_job_project(run_dir: str | Path) -> None:
@@ -735,7 +755,7 @@ def publish_job_status(run_dir: Path, metadata: dict) -> None:
             return
         root = _results_root()
         run = run_dir.resolve()
-        path = catalog_path()
+        path = _catalog_for_results(root)
         if run.parent.parent != root or not path.is_file():
             return
         status = metadata["status"]
@@ -754,7 +774,7 @@ def publish_job_status(run_dir: Path, metadata: dict) -> None:
                  metadata.get("current_phase") or "", metadata.get("warning") or "",
                  metadata.get("warning_level") or "", _root_id(root), run.parent.name, run.name),
             )
-    except (OSError, sqlite3.Error):
+    except (OSError, ValueError, sqlite3.Error):
         _LOG.warning("Could not publish job status for %s. The next scan will retry.", run_dir, exc_info=True)
 
 
@@ -770,6 +790,7 @@ def set_job_hidden(task_group: str, run_id: str, hidden: bool = True) -> None:
     if not task_group or not run_id or any(part in {".", ".."} or "/" in part or "\\" in part for part in (task_group, run_id)):
         raise ValueError("Invalid job reference.")
     root = _results_root()
+    catalog = _catalog_for_results(root)
     run_dir = (root / task_group / run_id).resolve()
     try:
         run_dir.relative_to(root)
@@ -785,7 +806,7 @@ def set_job_hidden(task_group: str, run_id: str, hidden: bool = True) -> None:
     metadata["hidden"] = bool(hidden)
     from mn_molecular_design_studio.engine.workflow_engine.core.jobs import write_json
     write_json(metadata_path, metadata)
-    with _connection() as connection:
+    with _connection(catalog) as connection:
         connection.execute(
             "UPDATE jobs SET hidden=?, metadata_mtime_ns=? WHERE storage_root_id=? AND task_group=? AND run_id=?",
             (int(bool(hidden)), _mtime(metadata_path), _root_id(root), task_group, run_id),
