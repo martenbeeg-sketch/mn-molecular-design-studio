@@ -55,6 +55,25 @@ def test_no_stale_local_session_or_developer_fallback(api_data, monkeypatch):
         auth.reset_admin_password("research_instructor", "local-override")
 
 
+def test_workshop_workers_ignore_previous_offline_login_cache(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from mn_molecular_design_studio.cluster import identity_auth, transport
+
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "cluster"))
+    expires = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    user = {"id": "test", "project_ids": ["one"], "session_expires_at": expires}
+    monkeypatch.setattr(transport, "request", lambda *args, **kwargs: user.copy())
+    assert identity_auth.resolve("previous-session")["id"] == "test"
+
+    def offline(*args, **kwargs):
+        raise transport.ClusterUnavailable("offline")
+
+    monkeypatch.setattr(transport, "request", offline)
+    assert identity_auth.resolve("previous-session")["coordinator_offline"]
+    monkeypatch.setenv(wi.SOCKET, str(tmp_path / "offline.sock"))
+    assert identity_auth.resolve("previous-session") is None
+
+
 def test_managed_peer_never_replays_or_exports_legacy_credentials(api_data, monkeypatch):
     replica = replication.Replica()
     uid = api_data["student"]["id"]

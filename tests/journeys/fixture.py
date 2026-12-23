@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 
 def main():
+    identity_socket = os.environ.pop("LAB_WORKSHOP_IDENTITY_SOCKET", None)
     home = Path.home()
     if (home != Path("/run/studio-journeys") or os.environ.get("STUDIO_JOURNEY_STAGE") != "isolated"
             or os.environ.get("MN_MOLECULAR_DESIGN_STUDIO_AUTH_MODE") != "production"):
@@ -90,6 +91,28 @@ def main():
                         "run_id": job.run_dir.name, "status": "completed"}}
 
     api.submit_workflow_request = simulate_worker
+    if path := identity_socket:
+        from lab import identity
+        from lab.migrate_identity import migrate
+        from lab.identity_service import Server, StudioIdentity
+        from lab.account_store import Store
+        from workshop import Access
+        from threading import Thread
+        from mn_molecular_design_studio import workshop_identity as bridge
+
+        assert Path(path) == home / "identity.sock"
+        source = auth._database_path()
+        access = Access(home / "access.sqlite")
+        access.switch("studio", identity.ROUTES["studio"], True)
+        for person in auth.list_users():
+            access.save(person["id"], {"studio": "launch"}, 0)
+        database = home / "identity.sqlite"
+        migrate(source, access.path, destination=database)
+        server = Server(Path(path), StudioIdentity(Store(database), access.path))
+        Thread(target=server.serve_forever, daemon=True).start()
+        os.environ[bridge.SOCKET] = path
+        bridge.prepare(source)
+
     uvicorn.run(api.app, host="127.0.0.1", port=8766, log_level="warning")
 
 

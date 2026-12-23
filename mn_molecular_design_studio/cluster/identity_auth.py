@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from datetime import datetime
 
 from . import config, transport
+from .. import workshop_identity
 
 _token = ContextVar("cluster_user_token", default="")
 
@@ -29,6 +30,9 @@ def resolve(token):
         path.unlink(missing_ok=True)
         return None
     except transport.ClusterUnavailable:
+        if workshop_identity.enabled():
+            # A local snapshot cannot confirm current Workshop launch or account status.
+            return None
         try:
             cached = json.loads(path.read_text())
             if cached["expires_at"] <= time.time() or cached["user"].get("mcp_session"):
@@ -37,7 +41,7 @@ def resolve(token):
         except (FileNotFoundError, KeyError, json.JSONDecodeError):
             return None
     else:
-        if user.get("mcp_session"):
+        if user.get("mcp_session") or workshop_identity.enabled():
             path.unlink(missing_ok=True)
         else:
             expiry = user.get("session_expires_at")
