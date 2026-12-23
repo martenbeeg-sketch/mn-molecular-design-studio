@@ -76,6 +76,48 @@ def _sync(current, api_url):
     st.caption("Counts describe each local copy. Matching totals do not verify individual files or prove sync is complete.")
 
 
+def _library(actor, home):
+    from . import database_health
+    from .import_size import size
+
+    st.markdown("**Datasets and Data Browser**")
+    st.caption("Verify the local copy of structures, uploads, campaign indexes and analysis archives. "
+               "This reads the files and may take a few minutes. It leaves them unchanged.")
+    if not st.button("Check database files", key="check-library", icon=":material/fact_check:"):
+        return
+    progress = st.progress(0)
+    try:
+        report = database_health.scan(actor, home / "database", config.home(),
+            progress=lambda fraction, label: progress.progress(fraction, text=label))
+    finally:
+        progress.empty()
+    totals = report.counts
+    if report.issues:
+        st.warning("Some files need attention. Check workstation sync and the original source before reimporting.")
+        st.dataframe([{"Finding": key, "Count": n} for key, n in report.issues.items()],
+                     hide_index=True, width="stretch")
+        with st.expander("Affected references · first 20"):
+            st.dataframe(report.examples, hide_index=True, width="stretch")
+    else:
+        st.success("All checked local file references and checksums passed.")
+    st.write(f"**{totals['records']:,} structure records** · {totals['structures']:,} verified files "
+             f"({size(totals['structure_bytes'])}) · {totals['shared']:,} references reuse a file")
+    st.write(f"**{totals['archives']:,} analysis archives** ({size(totals['archive_bytes'])}) · "
+             f"{totals['screens']:,} screening indexes · {totals['uploads']:,} original uploads")
+    if totals["copies"] or totals["duplicates"]:
+        st.info(f"{totals['copies']:,} archive entries match stored structures "
+                f"({size(totals['copy_bytes'])} compressed). {totals['duplicates']:,} separate structure files "
+                "have identical content. Existing archives can contain original analysis evidence.")
+    if totals["unlinked"]:
+        st.caption(f"{totals['unlinked']:,} files ({size(totals['unlinked_bytes'])}) have no current "
+                   "structure record. Other references or older revisions may still need them.")
+    if totals["conflicts"] or totals["partial"]:
+        st.warning(f"{totals['conflicts']:,} sync conflicts · {totals['partial']:,} partial transfers. "
+                   "Allow active transfers to finish, then check Sync.")
+    st.caption("Use Sync to compare workstations. This check covers the local copy only. "
+               "MD trajectories and BioEmu ensembles stay in My Results.")
+
+
 def _catalog(settings, current):
     st.markdown("**Local Results index**")
     path = job_catalog.catalog_path()
@@ -229,7 +271,7 @@ def render(actor, home, settings, api_url):
     st.subheader("Storage & synchronisation")
     current = config.load()
     scope("This computer", config.display_name(current["name"]))
-    view = st.segmented_control("Storage view", ["Locations", "Sync", "Catalog", "Backups", "Change folders"],
+    view = st.segmented_control("Storage view", ["Locations", "Sync", "Database", "Catalog", "Backups", "Change folders"],
                                 key="storage-view", default="Locations", required=True, wrap=True,
                                 label_visibility="collapsed")
     try:
@@ -238,6 +280,8 @@ def render(actor, home, settings, api_url):
                 _locations(home, settings, current)
             elif view == "Sync":
                 _sync(current, api_url)
+            elif view == "Database":
+                _library(actor, home)
             elif view == "Catalog":
                 _catalog(settings, current)
             elif view == "Backups":
