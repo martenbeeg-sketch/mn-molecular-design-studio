@@ -85,12 +85,18 @@ def attempts(run, meta):
 
 def verified_scores(run, meta):
     (folder, scores, attempt), retries = attempts(run, meta)
+    return check_attempt(run, meta, folder, scores, attempt, retries)
+
+
+def check_attempt(run, meta, folder, scores, attempt, retries, *, campaign=False):
+    """Check one attempt. A campaign verifies its own inputs against independent saved evidence."""
     inputs = read(folder / "input.json")
     settings = inputs["parameters"]
     ligands = compounds(folder)
-    check(ligands == compounds(run / "artifacts") and len(ligands) == settings["compound_count"],
+    check((campaign or ligands == compounds(run / "artifacts")) and len(ligands) == settings["compound_count"],
           "Compound lists disagree")
-    exclusions = indexed(table(folder / "excluded_compounds.tsv"), "compound_id")
+    exclusions = ({} if campaign and not (folder / "excluded_compounds.tsv").exists()
+                  else indexed(table(folder / "excluded_compounds.tsv"), "compound_id"))
     excluded = {cid: row["reason"] for (cid,), row in exclusions.items()}
     active = set(ligands) - excluded.keys()
     summary = indexed(table(folder / "openvs_replicate_summary.csv"), "compound_id")
@@ -104,7 +110,7 @@ def verified_scores(run, meta):
               and float(chosen["estimated_dg_reu"]) == float(stats["representative_dg_reu"]),
               "Representative pose or score mismatch")
     receptor = _legacy_attempt_target_context(run, folder.name, meta)
-    check(receptor["target_artifact_sha256_matches_input"] and
+    check((campaign or receptor["target_artifact_sha256_matches_input"]) and
           receptor["prepared_target_run_id"] == meta["prepared_target_run_id"], "Receptor mismatch")
     poses = {key: pose(folder, row) for key, row in scores.items()}
     recovered = {}

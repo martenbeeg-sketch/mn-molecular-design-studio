@@ -1156,9 +1156,11 @@ def render_datasets(user, projects, *, database=None, submit=None):
                         st.session_state["datasets-prepare-request"] = {"group_id": selected, "molecule_id": record["id"],
                                                                         "structure_id": chosen_structure}
                 render_components(record, compact=compact)
+                from mn_molecular_design_studio.compound_forms_ui import member_details
                 from mn_molecular_design_studio.compound_import_history_ui import render_member_reviews
 
                 render_member_reviews(record)
+                member_details(database, user, group, record)
                 with st.expander("Molecule details"):
                     render_record_properties(database, user, record, read_only=not _can_organise(group, user, read_only),
                                              key_prefix="datasets-member", label="Molecule properties")

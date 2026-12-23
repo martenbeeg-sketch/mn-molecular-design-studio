@@ -178,6 +178,8 @@ def filter_compounds(compounds, lanes, primary, other, flags, saved, key, search
     selection = c.selectbox("Saved list", ["", *sorted(saved)], format_func=lambda s: s or "All compounds",
                             key=key + "-saved")
     subset = scope.selection_keys(compounds, saved[selection]) if selection else None
+    if selection and len(subset) < len(saved[selection]):
+        c.caption("Some saved forms are unavailable. Only exact compound ID and SMILES matches are shown.")
     focus = lanes[primary]
     query = search.text_input("Find a compound", placeholder="ID, name or SMILES",
                               label_visibility="collapsed", key="screen-query", icon=":material/search:").strip()
@@ -216,12 +218,13 @@ def pose_scores(compounds, identity, primary):
         target = " · ".join(row["target"].split(" · ")[:2])
         engine = scope.ENGINES.get(row["engine"], row["engine"])
         rep = f"{row['replicate']:g}" if row["replicate"] is not None else ""
-        records.append({"Target": target, "Engine": engine, "Replicate": rep + (" ★" if preferred else ""),
+        records.append({"Target": target, "Engine": engine, "Attempt": (row.get("attempt") or "")[:8],
+                        "Replicate": rep + (" ★" if preferred else ""),
                         "Score": row["Score"], "Units": row["unit"], **{m: row[m] for m in (*scope.MEASURES, "PoseBusters")},
                         "Status": "Error" if row.get("issue") else row["status"], "Shortlist": row.get("shortlist")})
     if primary not in series:
         st.info("No result in the focus run. The available poses are listed below.")
-    for col in ("Replicate", "Shortlist", "Interactions", "H-bonds", "Pharmit (%)", "Interface (REU)", "PoseBusters"):
+    for col in ("Attempt", "Replicate", "Shortlist", "Interactions", "H-bonds", "Pharmit (%)", "Interface (REU)", "PoseBusters"):
         if all(r[col] in (None, "") for r in records):
             for r in records:
                 r.pop(col)
@@ -273,7 +276,7 @@ def analysis_panel(database, user, project, chosen, pose, workflow_schema, submi
         st.text(str(chosen["issue"])[:500])
     imported = [{"Analysis": label, "At import": _measurement(field, chosen[field])}
                 for label, field in analysis.METHODS.values()]
-    details = details or {}
+    details = {**chosen.get("saved_checks", {}), **(details or {})}
     passed = scope.number(details.get("posebusters_passed_test_count"))
     failed = scope.number(details.get("posebusters_failed_test_count"))
     matched = scope.number(details.get("pharmit_features_matched"))
@@ -287,9 +290,12 @@ def analysis_panel(database, user, project, chosen, pose, workflow_schema, submi
     if not pose:
         return
     data, name, receptor, is_complex = pose
-    ref = analysis.source_ref(chosen, data)
-    key = "screen-analysis-" + ref
-    followups = analysis.followups(database, user, project, ref) if database.path.is_file() else []
+    from .analysis_files import sha
+
+    sources = list(analysis.source_digests(chosen, sha(data)))
+    key = "screen-analysis-" + sources[0]
+    followups = [item for source in sources
+                 for item in analysis.followups(database, user, project, source)] if database.path.is_file() else []
     for result in followups:
         workflow = "analysis." + result["method"].removeprefix("analysis.")
         label, metric = analysis.METHODS.get(workflow, (result["method"], "Score"))

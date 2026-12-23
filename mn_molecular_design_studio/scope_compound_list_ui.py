@@ -25,6 +25,8 @@ def _card(identity, values):
         detail = "1 H-bond" if count == 1 else f"{count:g} H-bonds"
     if not values["Poses"]:
         detail = "No focus pose"
+    if values.get("Form"):
+        detail = values["Form"] + " · " + detail
     return dict(name=identity[0], image=_thumbnail(identity[1]), smiles=identity[1],
                 score=f"{score:.2f}" if score is not None else "—", detail=detail,
                 check=values.get("Review") or quality or "")

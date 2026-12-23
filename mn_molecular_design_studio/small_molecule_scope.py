@@ -1,7 +1,7 @@
 """Compound-first projections over approved screens and imported MN-Ligand docking runs."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 import hashlib
 import json
 import math
@@ -102,6 +102,10 @@ def library_rows(database, user, filters, *, observation=None, observations=None
                         json_extract(s.context,'$.portable_sha256')) AS checksum,
                json_extract(o.context,'$.is_representative') AS preferred,
                json_extract(o.context,'$.row.replicate') AS replicate,
+               json_extract(o.context,'$.campaign_evidence.count') AS saved_reports,
+               json_extract(o.context,'$.campaign_evidence.checks') AS saved_checks,
+               json_extract(o.context,'$.legacy_run_id') AS attempt,
+               json_extract(o.context,'$.compound_form') AS form,
                json_extract(o.context,'$._replica_observation') AS original_id,
                json_extract(o.context,'$.status') AS status
         FROM molecule_observations o JOIN molecule_members m USING (group_id,molecule_id)
@@ -126,14 +130,22 @@ def library_rows(database, user, filters, *, observation=None, observations=None
                 continue
             project = row["project_id"] or ""
             cohort = (row["owner_id"], project, row["receptor"] or row["run_id"])
-            yield dict(identity=(str(row["compound"]), ligands[0]), name=row["name"] or "",
+            form = json.loads(row["form"]) if row["form"] else None
+            if form and (form.get("compound_id") != row["compound"] or form.get("attempt") != row["attempt"]
+                         or not form.get("smiles")):
+                continue
+            smiles = form["smiles"] if form else ligands[0]
+            checks = json.loads(row["saved_checks"] or "{}")
+            yield dict(identity=(str(row["compound"]), smiles), name=row["name"] or "",
+                       registered_smiles=ligands[0], compound_form=form,
                        cohort=cohort, candidate=row["id"], run=row["run_id"], engine=row["namespace"],
                        owner=row["owner_id"], project=project,
                        target=row["target"] or row["run_id"], status=row["status"] or "Unknown",
                        preferred=verdict(row["preferred"]) == "Pass", replicate=number(row["replicate"]),
                        group_id=row["group_id"], molecule_id=row["molecule_id"], original_id=row["original_id"] or row["id"],
                        structure_id=row["structure_id"], checksum=row["checksum"],
-                       **measures(json.loads(row["metrics"])))
+                       saved_reports=row["saved_reports"], attempt=row["attempt"],
+                       saved_checks=checks, **measures({**checks, **json.loads(row["metrics"])}))
 
 
 def by_compound(rows):
@@ -165,7 +177,10 @@ def value(rows, metric):
 def project_rows(compounds, primary, other, *, query="", filters=(), subset=None):
     """One row per exact ID + SMILES. All current-pose filters must match the same pose."""
     result = {}
+    totals = Counter(k[0] for k in compounds)
+    positions = Counter()
     for identity, series in compounds.items():
+        positions[identity[0]] += 1
         if subset is not None and identity not in subset:
             continue
         if query and not (query.casefold() in identity[0].casefold() or query in identity[1] or
@@ -176,6 +191,8 @@ def project_rows(compounds, primary, other, *, query="", filters=(), subset=None
             continue
         values = {m: value(rows, m) for m in ("Score", *MEASURES, "PoseBusters")}
         values["Poses"] = len(rows)
+        if totals[identity[0]] > 1:
+            values["Form"] = f"Form {positions[identity[0]]}/{totals[identity[0]]}"
         values["Review"] = ("Error" if any(r.get("issue") for r in rows) else
                             "Unresolved" if any(r.get("shortlist") == "unresolved" for r in rows) else None)
         if other:
