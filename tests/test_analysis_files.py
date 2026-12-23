@@ -10,7 +10,7 @@ import pytest
 from mn_molecular_design_studio import analysis_files as files, analysis_sync as sync
 from mn_molecular_design_studio import screening_index as screening, job_catalog
 from mn_molecular_design_studio.cluster import config
-from mn_molecular_design_studio.md_browser import MDArtifactReader, matching_study
+from mn_molecular_design_studio.md_browser import MDArtifactReader, matching_study, snapshot_references
 from mn_molecular_design_studio.md_database import ingest_md_studies
 from test_md_database import OWNER, _identity, _observations, _run, _study, _write_json
 from test_screening_index import NODE, POSE, USER, _campaign, _job, database
@@ -86,6 +86,60 @@ def test_md_snapshots_and_reports_offline_without_trajectory(database, tmp_path)
         reader.text("artifacts/md/contact.csv", expected="1"*64)
     with pytest.raises(PermissionError):
         MDArtifactReader(database, dict(OWNER, id="stranger"), observation, source).report()
+
+
+@pytest.mark.parametrize("filename", ["selected_complex.pdb", "artifacts/complex_trimmed.pdb",
+                                      "artifacts/renamed/reference.PDB"])
+def test_original_md_pose_uses_the_selected_preparation_offline(database, tmp_path, filename):
+    study = _study(*_identity(database))
+    digest = files.sha(POSE)
+    study["target_provenance"]["preparations"] = [{"source_artifact_sha256": digest}]
+    run = _run(tmp_path, study)
+    _write_json(run / "artifacts/md/prod.json", {
+        "success": True, "md_result": {"equilibration_stats": {"production": {"duration_ns": 10}}}})
+    selected = run / "artifacts/legacy" / study["selected_complex_run_id"]
+    pose = selected / filename
+    pose.parent.mkdir(parents=True, exist_ok=True)
+    pose.write_bytes(POSE)
+    (selected / "target.pdb").write_bytes(b"receptor alone")
+    ingest_md_studies(run, database=database)
+    observation = next(row for row in _observations(database) if row["namespace"] == "md.production")
+    observation["context"] = json.loads(observation["context"])
+    source = dict(node=NODE, task_group=run.parent.name, run_id=run.name)
+    shutil.rmtree(run)
+    reader = MDArtifactReader(database, OWNER, observation, source,
+                              fetch_text=lambda *a: pytest.fail("unexpected workstation request"))
+    ref, = snapshot_references(matching_study(reader, {}), "prod-1")
+    assert ref["label"] == "Original selected pose"
+    assert reader.text(ref["path"], expected=ref["sha256"]).encode() == POSE
+    assert not reader.cache_root.exists()
+    with pytest.raises(PermissionError):
+        MDArtifactReader(database, dict(OWNER, id="stranger"), observation, source).text(
+            ref["path"], expected=digest)
+
+
+def test_renamed_pose_rejects_other_preparations_and_unverified_bytes(tmp_path):
+    digest = files.sha(POSE)
+    path = tmp_path / "pose.zip"
+    files.write(path, [
+        ("artifacts/legacy/other/artifacts/complex_trimmed.pdb", POSE, digest),
+        ("artifacts/legacy/input-2/selected_complex.pdb", POSE, digest),
+        ("artifacts/legacy/input/artifacts/complex_trimmed.pdb", b"different pose", None),
+        ("artifacts/legacy/input/coordinates.csv", POSE, digest),
+        ("artifacts/md/topology.pdb", POSE, digest),
+    ])
+    assert files.md_preparation_pdb(path, "input", digest) is None
+    assert files.md_preparation_pdb(path, "input", "") is None
+    assert files.md_preparation_pdb(path, "../other", digest) is None
+    # Even if the inventory claims the expected hash, the file itself must match it.
+    with zipfile.ZipFile(path, "a") as z:
+        z.writestr("artifacts/legacy/input/renamed.pdb", b"changed")
+        z.infolist()[-1].comment = digest.encode()
+    facts = json.loads(path.with_suffix(".json").read_text())
+    facts.update(size=path.stat().st_size, sha256=files.checksum(path), count=6)
+    _write_json(path.with_suffix(".json"), facts)
+    with pytest.raises(ValueError, match="digest mismatch"):
+        files.md_preparation_pdb(path, "input", digest)
 
 
 def test_peer_bundle_verified_before_visibility_and_bound_to_node(database, tmp_path, monkeypatch):

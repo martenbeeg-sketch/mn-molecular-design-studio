@@ -133,6 +133,22 @@ def md_key(group, run, manifest):
     return key("md", group, run, manifest or "legacy")
 
 
+def md_preparation_pdb(path, selected, digest):
+    """Find a renamed original within this preparation, never in another run or topology."""
+    if not receipt(path) or not re.fullmatch(r"[A-Za-z0-9_-]+", selected) or not SHA.fullmatch(digest):
+        return None
+    prefix = f"artifacts/legacy/{selected}/"
+    expected = digest.encode()
+    with zipfile.ZipFile(path) as bundle:
+        for info in bundle.infolist():
+            if (info.filename.startswith(prefix) and info.filename.lower().endswith(".pdb")
+                    and info.comment == expected):
+                safe_relative_parts(info.filename)
+                # The inventory is only a hint. member() verifies the actual bytes.
+                return member(bundle, info.filename)
+    return None
+
+
 def md_files(run, required):
     # Positive list of scientific outputs only. Never copy a trajectory, a
     # restart, a job environment, a log or an arbitrary path from metadata.

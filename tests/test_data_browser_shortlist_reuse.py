@@ -211,6 +211,24 @@ def test_mounted_library_cannot_write_and_review_uses_only_checked_picks(databas
     assert lists.load(database, USER)[0]["Two"] == poses
 
 
+def test_md_shortlist_prefers_the_production_copy_of_a_shared_pose(monkeypatch):
+    digest = "a" * 64
+    study = {"study_id": "one", "selected_complex_run_id": "input",
+             "target_provenance": {"preparations": [{"source_artifact_sha256": digest}]}}
+    rows = [{"namespace": kind, "context": study} for kind in ("md.analysis", "md.production")]
+    monkeypatch.setattr(reuse.md_browser, "study_observations", lambda *args: rows)
+
+    class Reader:
+        def __init__(self, db, user, index, outcome, observation):
+            self.observation = observation
+
+        def object(self, *args, **kwargs):
+            return {"schema_version": 1, "studies": [study]}
+
+    choices = reuse.snapshots(None, USER, {}, {}, Reader)
+    assert choices[digest][1].observation["namespace"] == "md.production"
+
+
 def test_only_verified_md_snapshot_is_copied_and_multichain_sequences_stay_together(database):
     _add_md(database)
     key, = [k for k, item in _items(database).items() if item.evidence.kind == "Dynamics"]

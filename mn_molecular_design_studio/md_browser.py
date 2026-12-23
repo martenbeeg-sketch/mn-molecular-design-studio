@@ -261,6 +261,10 @@ def refresh_requests(state, prefix, status_loader):
             state.pop(key, None)
 
 
+def _original_pose_path(selected):
+    return f"artifacts/legacy/{selected}/selected_complex.pdb"
+
+
 class MDArtifactReader:
     def __init__(self, database, user, observation, run, *, fetch_text=None):
         self.database, self.user, self.observation, self.run = database, user, observation, run
@@ -303,6 +307,11 @@ class MDArtifactReader:
                     raise PermissionError("The saved MD report has different ownership.")
                 auth.require_job_access(self.user, access)
             data = analysis_files.read(stored, relative) if facts else None
+            selected = str(context.get("selected_complex_run_id") or "")
+            if (data is None and facts and selected and expected
+                    and relative == _original_pose_path(selected)):
+                # MN-Ligand's trimmer kept the input under its own artifact name.
+                data = analysis_files.md_preparation_pdb(stored, selected, expected)
             if data is not None:
                 if len(data) > MAX_ARTIFACT_BYTES or expected and analysis_files.sha(data) != expected:
                     raise ValueError("Stored MD artifact exceeds the limit or has a digest mismatch.")
@@ -408,7 +417,7 @@ def snapshot_references(study, production_id="", *, replica=None):
     digests = {row.get("source_artifact_sha256") for row in preparations if isinstance(row, dict)} - {None, ""}
     selected = str(study.get("selected_complex_run_id") or "")
     if len(digests) == 1 and re.fullmatch(r"[A-Za-z0-9_-]+", selected):
-        snapshots.append({"label": "Original selected pose", "path": f"artifacts/legacy/{selected}/selected_complex.pdb",
+        snapshots.append({"label": "Original selected pose", "path": _original_pose_path(selected),
             "sha256": next(iter(digests)), "note": "Original selected complex, verified against preparation source evidence. Not an MD frame."})
     return snapshots + topology_references(study, production_id, replica=replica)
 
