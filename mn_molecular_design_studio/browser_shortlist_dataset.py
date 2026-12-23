@@ -30,7 +30,9 @@ class Selection:
 
 def snapshots(database, user, index, outcome, reader_for):
     available = {}
-    for observation in md_browser.study_observations(database, user, outcome):
+    # Separate analysis runs can reference a pose held only in the production bundle.
+    observations = md_browser.study_observations(database, user, outcome)
+    for observation in sorted(observations, key=lambda row: row["namespace"] != "md.production"):
         context = observation["context"]
         reader = reader_for(database, user, index, outcome, observation)
         study = md_browser.matching_study(reader, outcome)
