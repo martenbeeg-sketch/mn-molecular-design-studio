@@ -10,7 +10,7 @@ from test_api_integrations import api_data
 
 def test_project_projection_and_access_survive_cutover(api_data, monkeypatch):
     legacy = auth._database_path()
-    people = auth.list_users()
+    people = [dict(p, studio_launch=True) for p in auth.list_users()]
     before = legacy.read_bytes()
     uid = api_data["student"]["id"]
     project = api_data["project"]["id"]
@@ -20,6 +20,16 @@ def test_project_projection_and_access_survive_cutover(api_data, monkeypatch):
         wi.prepare(legacy)
     assert not auth._database_path().exists()
     monkeypatch.setattr(wi, "directory", lambda: people)
+    active = next(p for p in people if p["id"] == uid)
+    active["studio_launch"] = False
+    for check_only in (True, False):
+        with pytest.raises(ValueError, match="Launch"):
+            wi.prepare(legacy, check_only=check_only)
+    active["studio_launch"] = True
+    existing = set(legacy.parent.iterdir())
+    assert wi.prepare(legacy, check_only=True) == (3, 1)
+    assert set(legacy.parent.iterdir()) == existing
+    assert legacy.read_bytes() == before
     assert wi.prepare(legacy) == (3, 1)
     with pytest.raises(FileExistsError):
         wi.prepare(legacy)

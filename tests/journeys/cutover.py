@@ -80,7 +80,10 @@ def test_workshop_migration(peers, monkeypatch, tmp_path):
         try:
             for i in range(3):
                 with on(i):
-                    assert bridge.prepare(Path(auth._database_path()).with_name("user_access.sqlite3")) == (4, 1)
+                    legacy = Path(auth._database_path()).with_name("user_access.sqlite3")
+                    assert bridge.prepare(legacy, check_only=True) == (4, 1)
+                    assert not auth._database_path().exists()
+                    assert bridge.prepare(legacy) == (4, 1)
                     assert auth.resolve_session(bearer) is None
                     assert auth.resolve_session(paired)["mcp_session"]
                     assert auth.authenticate("blocked", password) is None
