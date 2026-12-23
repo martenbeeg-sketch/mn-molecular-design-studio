@@ -307,22 +307,26 @@ def save(plan, user, name, *, evaluation=None, include_analyses=False, database=
                     db, user, fresh.project, root, {}, {}, entry.candidate,
                     {**entry.record, "components": entry.components},
                     source_key=key, origin=run))
-            molecule = db._put(conn, group, {**entry.record, "files": []}, source_key=key,
-                               origin=context, preserve_existing=True, stamp=stamp)
-            if molecule != entry.molecule:
-                raise ValueError("Molecular identity changed during registration.")
-            structures = []
+            prepared = []
             for item in entry.record.get("files", []):
                 if item.get("database_structure_policy") == "selected_docking_pose":
                     from .docking_storage import selected_file
 
                     item, receipt = selected_file(item, entry.context["row"])
                     context.update(receipt)
+                    context["structure_digest"] = item["validated_content_sha256"]
                     if receipt and "pose_identity" in context:
                         sha = item["validated_content_sha256"]
                         pose_id = _id("pose-", _json([context["pose_id"], receipt["selected_model"], sha]))
                         identity = dict(context["pose_identity"], id=pose_id, structure_digest=sha)
                         context.update(pose_digest=sha, pose_id=pose_id, pose_identity=identity)
+                prepared.append(item)
+            molecule = db._put(conn, group, {**entry.record, "files": []}, source_key=key,
+                               origin=context, preserve_existing=True, stamp=stamp)
+            if molecule != entry.molecule:
+                raise ValueError("Molecular identity changed during registration.")
+            structures = []
+            for item in prepared:
                 checksum = item["validated_content_sha256"]
                 sid = db.attach_structure(group, molecule, item, context={**context, "structure_digest": checksum},
                                           created_at=stamp)

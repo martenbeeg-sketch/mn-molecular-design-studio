@@ -10,6 +10,9 @@ def test_replicates_and_attempts_are_independent():
     rows = [dict(compound_id="a", attempt_index=a, replicate=r, pose_rank=p)
             for a in (1, 2) for r in (1, 2, 3) for p in (2, 1)]
     assert _best_docking_pose_indices(rows, ["file"] * len(rows)) == {1, 3, 5, 7, 9, 11}
+    mixed = [dict(rows[1], engine=e, target_structure_digest=d)
+             for e in ("first", "second") for d in ("original", "prepared")]
+    assert _best_docking_pose_indices(mixed, ["pose"] * 4) == {0, 1, 2, 3}
 
 
 def test_model_selection_preserves_provenance(tmp_path):

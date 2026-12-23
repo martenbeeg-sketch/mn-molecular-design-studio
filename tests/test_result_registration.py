@@ -124,6 +124,10 @@ def test_exact_docking_rows_keep_one_receptor_and_both_poses(database):
                                  "AND json_extract(context,'$.selected_model')=2", (group,)).fetchone()
         assert Path(path).read_text() == "MODEL 2\nREMARK pose c\nENDMDL\n"
         assert json.loads(ctx)["pose_identity"]["structure_digest"] == Path(path).stem
+        origin = json.loads(conn.execute("SELECT provenance FROM molecule_sources WHERE group_id=? "
+            "AND json_extract(provenance,'$.selected_model')=2", (group,)).fetchone()[0])
+        assert origin["pose_digest"] == Path(path).stem == origin["structure_digest"]
+        assert origin["source_pose_sha256"] == reg.ingest._file_sha256(run / "c.pdbqt")
     reviewed = reg.preview(source.subset([1]), A, database=database)
     receptor.write_text(receptor.read_text() + "REMARK changed\n")
     with pytest.raises(ValueError, match="changed"):

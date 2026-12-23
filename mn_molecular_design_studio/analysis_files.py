@@ -46,7 +46,8 @@ def representation(conn, group, molecule, identifier):
         SELECT path,json_extract(context, '$.portable_sha256') FROM molecule_structures
         WHERE group_id=? AND molecule_id=? AND id=?
         AND json_extract(context, '$.portable')=1
-        AND json_extract(context, '$.portable_sha256')=json_extract(context, '$.content_sha256')
+        AND (json_extract(context, '$.content_sha256') IS NULL OR
+             json_extract(context, '$.portable_sha256')=json_extract(context, '$.content_sha256'))
     """, (group, molecule, identifier)).fetchone()
     return row[0] if row and Path(row[0]).stem == row[1] else None
 

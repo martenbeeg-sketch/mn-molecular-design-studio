@@ -1840,7 +1840,8 @@ def _best_docking_pose_indices(rows, pose_paths, *, metric=None, direction=None)
             # Grouped MN-Ligand jobs retain source attempt IDs in their
             # merged score table. Keep one best pose per compound per attempt
             # (and per explicit intra-attempt replicate when provided).
-            key = (compound_id, source_run_id, str(row.get("attempt_index") or ""), replicate)
+            key = (compound_id, source_run_id, str(row.get("attempt_index") or ""), replicate,
+                   row.get("engine"), row.get("target_structure_digest"))
             candidates.setdefault(key, []).append(index)
     return {min(indices, key=sort_key) for indices in candidates.values()}
 

@@ -177,11 +177,18 @@ def scan(actor, root, cluster, *, progress=None):
                 result.counts["uploads"] += 1
         except OSError:
             result.issue("Unreadable file", identifier)
+    unlinked = Counter()
     for path in (root / "molecular_files").glob("*/*"):
         if (str(path) not in paths and files.SHA.fullmatch(path.stem)
                 and path.resolve() == path and path.is_file()):
+            unlinked[path.stem] += 1
             result.counts["unlinked"] += 1
             result.counts["unlinked_bytes"] += path.stat().st_size
+    if unlinked:
+        with _reader(root / "molecular_library.sqlite3") as db:
+            for digest, in db.execute("SELECT DISTINCT json_extract(context, '$.structure_digest') "
+                                      "FROM molecule_observations"):
+                result.counts["observation_matches"] += unlinked[digest]
     archives = {p: {} for p in (root / "analysis_files").glob("*/*.zip")}
     for (owner, key), members in required.items():
         try:

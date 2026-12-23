@@ -110,7 +110,8 @@ def _library(actor, home):
                 "have identical content. Existing archives can contain original analysis evidence.")
     if totals["unlinked"]:
         st.caption(f"{totals['unlinked']:,} files ({size(totals['unlinked_bytes'])}) have no current "
-                   "structure record. Other references or older revisions may still need them.")
+                   f"structure record. {totals['observation_matches']:,} match checksums in observations. "
+                   "Other references or older revisions may still need these files.")
     if totals["conflicts"] or totals["partial"]:
         st.warning(f"{totals['conflicts']:,} sync conflicts · {totals['partial']:,} partial transfers. "
                    "Allow active transfers to finish, then check Sync.")
