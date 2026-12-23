@@ -666,7 +666,13 @@ def test_snapshot_bound_and_invalid_source_cannot_be_published(db):
     assert catalog.campaigns(db, ADMIN)["total"] == 0
 
 
-def test_large_source_population_publishes_aggregates_and_only_retained_links(db):
+@pytest.fixture
+def retained_structure():
+    return {"name": "retained.pdb",
+            "content": b"ATOM      1  CA  ALA B   1       1.000   2.000   3.000  1.00 50.00           C\nEND\n"}
+
+
+def test_large_source_population_publishes_aggregates_and_only_retained_links(db, retained_structure):
     rows = []
     for index in range(1700):
         row = candidate(f"candidate-{index:05d}", model=index)
@@ -680,7 +686,7 @@ def test_large_source_population_publishes_aggregates_and_only_retained_links(db
         rows.append(row)
     snapshot = snapshot_from_candidates(job("large"), rows, node_id="a")
     imported = db.import_records(ADMIN, [{"name": "retained", "components": [{"type": "protein", "chain": "B", "sequence": "A"}]}])
-    structure = db.attach_structure(imported["group_id"], imported["molecule_ids"][0], {"path": "retained.cif"},
+    structure = db.attach_structure(imported["group_id"], imported["molecule_ids"][0], retained_structure,
         context={"candidate_id": "candidate-00000", "model_index": 0, "task_group": "design", "run_id": "large"})
     link_retained(db, snapshot, local_node="a")
     manifest, pages = catalog.publication_for_snapshot(snapshot)
@@ -726,9 +732,9 @@ def test_large_source_population_publishes_aggregates_and_only_retained_links(db
     assert catalog.retained_models(peer, ADMIN, campaign["ref"], stage="final")["output_total"] == 1
 
 
-def test_peer_rejects_detailed_candidate_payload_in_a_retained_link_page(db, tmp_path):
+def test_peer_rejects_detailed_candidate_payload_in_a_retained_link_page(db, tmp_path, retained_structure):
     imported = db.import_records(ADMIN, [{"name": "retained", "components": [{"type": "protein", "chain": "B", "sequence": "A"}]}])
-    db.attach_structure(imported["group_id"], imported["molecule_ids"][0], {"path": "model.cif"},
+    db.attach_structure(imported["group_id"], imported["molecule_ids"][0], retained_structure,
         context={"candidate_id": "c1", "task_group": "design", "run_id": "guard"})
     snapshot = snapshot_from_candidates(job("guard"), [candidate()], node_id="a")
     link_retained(db, snapshot, local_node="a")
