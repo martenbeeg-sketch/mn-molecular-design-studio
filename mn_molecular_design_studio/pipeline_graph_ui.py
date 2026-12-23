@@ -22,7 +22,7 @@ from mn_molecular_design_studio.pipeline_graph import (
     ACTIVE_LEARNING_LAYOUT, NODE_CATALOG, clean_graph, fingerprint, is_screening_graph,
     find_definition, get_shared_pipeline_template, list_definitions, list_pipeline_templates, list_shared_pipeline_templates,
     list_versions, migrate_template_graph, new_graph, screening_graph_issues,
-    shared_template_starting_points, validate_graph,
+    shared_template_starting_points, template_draft, validate_graph,
 )
 from mn_molecular_design_studio.api_client import StudioAPIConflictError
 from mn_molecular_design_studio.tool_levels import ADVANCED, BASIC, pipeline_level
@@ -2468,7 +2468,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                                 opened_template["return_project"] or ""
                             )
                             if action_type == "use_template":
-                                _activate_graph(destination, {**graph, "id": uuid.uuid4().hex})
+                                _activate_graph(destination, template_draft(graph))
                                 st.session_state[destination + "-restore-viewport"] = (
                                     can_edit_templates or st.session_state.get(prefix + "-restore-viewport", False)
                                 )

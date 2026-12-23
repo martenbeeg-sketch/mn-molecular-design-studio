@@ -33,9 +33,7 @@ STARTERS = {
 }
 
 
-def _routes(starter, preset):
-    catalog = canvas_catalog([])
-    wires = editor_connections()["wires"]
+def _routes(starter, preset, catalog, wires):
     allowed = set(catalog).intersection(preset["nodes"])
     required = {kind for kind, _ in starter.sources} | {"results"}
     inputs = starter.sources
@@ -75,13 +73,15 @@ def _routes(starter, preset):
 
 
 def starter_choices(preset):
-    return {key: list(routes) for key, starter in STARTERS.items() if (routes := _routes(starter, preset))}
+    catalog, wires = canvas_catalog([]), editor_connections()["wires"]
+    return {key: list(routes) for key, starter in STARTERS.items()
+            if (routes := _routes(starter, preset, catalog, wires))}
 
 
 def start_pipeline(preset, key, kind):
     """Check current membership again at creation, including the adapter and Results."""
     starter = STARTERS[key]
-    ports = _routes(starter, preset).get(kind)
+    ports = _routes(starter, preset, canvas_catalog([]), editor_connections()["wires"]).get(kind)
     if not ports:
         raise ValueError("This combination is unavailable in your current tool view.")
     graph = blank_program()
