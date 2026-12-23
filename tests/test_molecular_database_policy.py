@@ -1356,7 +1356,8 @@ def test_docking_indexes_only_the_top_pose_for_each_compound(database):
         "ATOM      1 O    UNL     1       8.000   3.000   4.000  0.000 O",
         "ATOM      2 C    UNL     1       7.000   3.000   4.000  0.000 C",
         "ATOM      3 C    UNL     1       6.000   3.000   4.000  0.000 C", "ENDMDL", ""])
-    (poses / "pose-1.pdbqt").write_text(mapped_pose.replace("MODEL 1", "REMARK top-ranked pose\nMODEL 1"))
+    (poses / "pose-1.pdbqt").write_text(mapped_pose.replace("MODEL 1", "REMARK top-ranked pose\nMODEL 1")
+                                        + mapped_pose.replace("MODEL 1", "MODEL 2"))
     (poses / "pose-2.pdbqt").write_text(mapped_pose.replace("MODEL 1", "REMARK lower-ranked pose\nMODEL 1"))
     (run / "artifacts/docking_scores.csv").write_text(
         "compound_id\tstatus\tpose_rank\tbest_score_kcal_mol\tpose_path\n"
@@ -1371,6 +1372,7 @@ def test_docking_indexes_only_the_top_pose_for_each_compound(database):
     assert row["structures"][0]["context"]["portable"] is True
     assert Path(row["structures"][0]["path"]).suffix == ".pdbqt"
     assert "top-ranked pose" in Path(row["structures"][0]["path"]).read_text()
+    assert Path(row["structures"][0]["path"]).read_text().count("ENDMDL") == 1
     assert len(row["observations"]) == 2
 
 

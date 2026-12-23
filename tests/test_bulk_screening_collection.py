@@ -827,3 +827,17 @@ def test_evaluation_window_spans_row_groups_and_rechecks_access(bulk, monkeypatc
         results.review_window(run, {"id": "b" * 32, "role": "student"}, 0, 5)
     with pytest.raises(ValueError):
         results.review_window(run, USER, -1, 5)
+
+
+def test_retained_file_only_saves_selected_model(bulk):
+    run, database = bulk
+    pose = run / "artifacts/active_learning/retained_poses/top.pdbqt"
+    pose.write_bytes(b"MODEL 1\nROOT\nENDMDL\nMODEL 2\nROOT\nENDMDL\n")
+    publish_final_selection(run, USER, 1, database=database, explicit_selection=True)
+    with database.connection() as conn:
+        path, context = conn.execute("SELECT path, context FROM molecule_structures").fetchone()
+        obs = json.loads(conn.execute("SELECT context FROM molecule_observations").fetchone()[0])
+    assert Path(path).read_bytes() == b"MODEL 1\nROOT\nENDMDL\n"
+    assert json.loads(context)["source_model_count"] == 2
+    assert obs["structure_digest"] == Path(path).stem != obs["source_pose_sha256"]
+    assert pose.read_bytes().count(b"MODEL") == 2

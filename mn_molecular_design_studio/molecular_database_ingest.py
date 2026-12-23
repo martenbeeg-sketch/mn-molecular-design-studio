@@ -1840,7 +1840,7 @@ def _best_docking_pose_indices(rows, pose_paths, *, metric=None, direction=None)
             # Grouped MN-Ligand jobs retain source attempt IDs in their
             # merged score table. Keep one best pose per compound per attempt
             # (and per explicit intra-attempt replicate when provided).
-            key = (compound_id, source_run_id, replicate) if source_run_id else (compound_id,)
+            key = (compound_id, source_run_id, str(row.get("attempt_index") or ""), replicate)
             candidates.setdefault(key, []).append(index)
     return {min(indices, key=sort_key) for indices in candidates.values()}
 
@@ -2812,6 +2812,12 @@ def ingest_run(run_dir: Path, *, database=None, force=False):
                 row_target_context["compound_form"] = forms_by_attempt[legacy_run_id][row["compound_id"]]
             pose = pose_paths[index]
             pose_digest = _file_sha256(pose) if pose and pose.is_file() else ""
+            if filename == "docking_scores.csv" and index in best_pose_indices and pose:
+                from .docking_storage import selected_file
+
+                item, receipt = selected_file({"path": str(pose), "validated_content_sha256": pose_digest}, row)
+                pose_digest = item["validated_content_sha256"]
+                row_target_context.update(receipt)
             pose_identity = {
                 "id": _id("pose-", _json([tool, str(row.get("compound_id") or ""),
                                           legacy_run_id, row.get("attempt_index"), row.get("pose_rank"), pose_digest])),
@@ -2825,7 +2831,7 @@ def ingest_run(run_dir: Path, *, database=None, force=False):
                 attempt_label = f" · attempt {legacy_run_id[:8]}" if legacy_run_id else ""
                 structure_id = database.attach_structure(
                     destination, molecule_id,
-                    {"path": str(pose), "label": f"{tool} best pose{attempt_label}", "database_structure_policy": "best_docking_pose"},
+                    {**item, "label": f"{tool} best pose{attempt_label}", "database_structure_policy": "best_docking_pose"},
                     context={**context, **row_target_context, "pose_rank": row.get("pose_rank"), "legacy_run_id": legacy_run_id,
                              "attempt_index": row.get("attempt_index"), "row": row}, created_at=stamp)
                 database.make_structure_portable(user, structure_id)

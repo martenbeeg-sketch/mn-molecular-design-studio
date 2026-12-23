@@ -101,8 +101,8 @@ def test_exact_docking_rows_keep_one_receptor_and_both_poses(database):
     (folder / "compounds.tsv").write_text("compound_id\tsmiles\na\tCCO\nb\tCC\n")
     scores = run / "artifacts/docking_scores.csv"
     scores.write_text("compound_id,pose_path,pose_rank,best_score_kcal_mol\na,a.pdbqt,1,-9\nb,,,\na,c.pdbqt,2,-7\n")
-    for name in ("a", "c"):
-        (run / (name + ".pdbqt")).write_text(f"REMARK pose {name}\n")
+    (run / "a.pdbqt").write_text("REMARK pose a\n")
+    (run / "c.pdbqt").write_text("MODEL 1\nREMARK pose a\nENDMDL\nMODEL 2\nREMARK pose c\nENDMDL\n")
     with scores.open() as stream:
         rows = docking.pose_rows(stream, lambda raw: docking.local_pose(run, raw))
     source = reg.Source(run, "pose", rows)
@@ -115,6 +115,10 @@ def test_exact_docking_rows_keep_one_receptor_and_both_poses(database):
         assert {p["score_row_index"] for p in poses} == {0, 2}
         assert len({p["target_structure_id"] for p in poses}) == 1
         assert len({p["pose_id"] for p in poses}) == 2
+        path, ctx = conn.execute("SELECT path,context FROM molecule_structures WHERE group_id=? "
+                                 "AND json_extract(context,'$.selected_model')=2", (group,)).fetchone()
+        assert Path(path).read_text() == "MODEL 2\nREMARK pose c\nENDMDL\n"
+        assert json.loads(ctx)["pose_identity"]["structure_digest"] == Path(path).stem
     reviewed = reg.preview(source.subset([1]), A, database=database)
     receptor.write_text(receptor.read_text() + "REMARK changed\n")
     with pytest.raises(ValueError, match="changed"):
