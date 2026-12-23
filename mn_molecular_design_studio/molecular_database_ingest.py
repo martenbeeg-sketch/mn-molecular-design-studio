@@ -2636,9 +2636,12 @@ def ingest_run(run_dir: Path, *, database=None, force=False):
             if (tool == "native_ligand_interactions" and database_subject is not None
                     and metrics.get("native_ligand_contact_residues") is not None):
                 from .scope_reports import retain_evaluation
+                from .analysis_files import representation as stored_representation
 
                 try:
-                    if report := retain_evaluation(database.root, run_dir, candidate):
+                    with database.connection() as conn:
+                        stored = stored_representation(conn, destination, molecule_id, database_subject["structure_id"])
+                    if report := retain_evaluation(database.root, run_dir, candidate, representation=stored):
                         analysis_source_context["native_report"] = report
                 except (KeyError, OSError, TypeError, ValueError):
                     log.warning("Native interaction detail could not be verified for %s", run_dir.name, exc_info=True)

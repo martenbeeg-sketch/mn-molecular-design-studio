@@ -84,3 +84,32 @@ def test_mismatched_detail_does_not_replace_or_invalidate_summary(database, reas
     group = index.campaigns(database.root, USER, {})[0]
     assert not list(reports.archives(database.root, *group[0], NODE))
     assert index.comparison(group, ("A", "CO"))[0]["details"]["native_ligand_hydrogen_bond_residues"] == "1"
+
+
+def test_evaluation_shares_only_the_exact_portable_file(tmp_path, monkeypatch):
+    from mn_molecular_design_studio.cluster import config
+    import zipfile
+    root = tmp_path / "db"
+    data, pairs = b"REMARK pose", b"pair,atom"
+    digest, pair = files.sha(data), files.sha(pairs)
+    path = root / "molecular_files" / digest[:2] / (digest + ".pdb")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(data)
+    original = files.key("evaluation")
+    info = dict(digest=digest, pairs=pair)
+    monkeypatch.setattr(reports, "evaluation_files", lambda *_: (original, info, data, pairs))
+    monkeypatch.setattr(config, "identity", lambda: "lab")
+    identifier = reports.retain_evaluation(root, None, None, representation=path, expected=original)
+    bundle = files.location(root, "lab", identifier)
+    with zipfile.ZipFile(bundle) as archive:
+        assert set(archive.namelist()) == {"report.json", pair}
+    raw = json.loads(files.read(bundle, "report.json"))
+    assert reports.read_report(bundle, files.Report(raw, root, path)) == ("REMARK pose", "pair,atom")
+    for wrong in (None, tmp_path / path.name):
+        with pytest.raises(ValueError):
+            reports.read_report(bundle, files.Report(raw, root, wrong))
+    path.write_bytes(b"other")
+    with pytest.raises(ValueError):
+        reports.read_report(bundle, files.Report(raw, root, path))
+    assert reports.retain_evaluation(root, None, None, representation=path) == original
+    assert reports.read_report(files.location(root, "lab", original), info)[0] == "REMARK pose"

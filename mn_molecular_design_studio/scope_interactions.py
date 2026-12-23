@@ -41,7 +41,8 @@ def additional(rows, followups, root, local):
                 path = files.location(root, result["node"] or local, result["report"])
                 data = files.read(path, "report.json")
                 if data:
-                    saved[key] = (path, dict(json.loads(data), evaluation=result["run"]))
+                    report = dict(json.loads(data), evaluation=result["run"])
+                    saved[key] = (path, files.Report(report, root, result.get("coordinate")))
     return saved, observations
 
 

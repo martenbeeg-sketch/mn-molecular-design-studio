@@ -95,6 +95,11 @@ def test_separate_attempts_retained_once(database, campaign, tmp_path, monkeypat
     monkeypatch.setattr(database, "_visible_ids", lambda user, **kw: ["g"] if user == ADMIN else [])
     path, reports = campaign_evidence.load(database, ADMIN, oid)
     assert reports[0]["contacts"][0]["protein_residue_number"] == "32"
+    import zipfile
+    with zipfile.ZipFile(path) as archive:
+        assert reports[0]["coordinate_storage"] == "representation"
+        assert reports[0]["coordinate"] not in archive.namelist()
+    assert str(database.root) not in json.dumps(reports)
     assert hashlib.sha256(campaign_evidence.coordinate(path, reports[0])).hexdigest() == ctx["structure_digest"]
     with pytest.raises(PermissionError):
         campaign_evidence.load(database, {"id": "other"}, oid)
@@ -168,7 +173,13 @@ def test_peer_requires_matching_registration_and_verified_bytes(database, campai
     with pytest.raises(ValueError):
         campaign_evidence.load(database, ADMIN, "remote")
     assert sync.pull(database.root, "lab", info, lambda *_: content, time.monotonic() + 5)
-    assert campaign_evidence.load(database, ADMIN, "remote")[1][0]["method"] == "PLIP"
+    path, reports = campaign_evidence.load(database, ADMIN, "remote")
+    assert reports[0]["method"] == "PLIP"
+    assert campaign_evidence.coordinate(path, reports[0])
+    with database.connection() as conn:
+        conn.execute("UPDATE molecule_structures SET path='missing' WHERE id=?", (ctx["representation_id"],))
+    with pytest.raises(ValueError, match="Unverified"):
+        campaign_evidence.coordinate(path, campaign_evidence.load(database, ADMIN, "remote")[1][0])
 
 
 def test_report_ui(database, campaign, tmp_path, monkeypatch):
@@ -179,7 +190,13 @@ def test_report_ui(database, campaign, tmp_path, monkeypatch):
             WHERE json_extract(context,'$.campaign_evidence.count') IS NOT NULL""").fetchone()
     monkeypatch.setattr(database, "_visible_ids", lambda *a, **kw: ["g"])
     path, reports = campaign_evidence.load(database, ADMIN, oid)
-    reports.append(dict(reports[0], matched=False, method="PoseBusters",
+    from mn_molecular_design_studio import analysis_files as files
+    data = b"REMARK different analyzed model\n"
+    name = files.sha(data) + ".pdb"
+    path = files.location(database.root, "lab", files.key("mixed"))
+    files.write(path, [(name, data, files.sha(data))])
+    reports.append(dict(reports[0], matched=False, method="PoseBusters", coordinate=name,
+                        coordinate_storage="archive",
                         summary=dict(reports[0]["summary"], passed_all="False", passed_test_count="20",
                                      failed_test_count="1", failed_checks="Geometry")))
     app = AppTest.from_string("""

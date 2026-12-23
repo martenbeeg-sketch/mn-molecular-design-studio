@@ -292,7 +292,7 @@ class Plan:
             for oid, path, item in evidence(run, tool, project, owner, parents, lookup, cache, self.counts):
                 self.coordinates[item["coordinate"]] = path
                 reports[oid].append(item)
-        self.attach(reports)
+        self.attach(reports, conn, existing)
         self.counts["poses"] = len(self.inserts)
         for oid in self.inserts.keys() & existing.keys():
             s, o, _ = self.inserts[oid]
@@ -309,14 +309,33 @@ class Plan:
                   "Conflicting previous analysis")
             self.updates[oid] = obs[6], existing[oid][6]
 
-    def attach(self, reports):
+    def attach(self, reports, conn, existing):
         from mn_molecular_design_studio import analysis_files as files
         per_run = defaultdict(dict)
         for oid, details in reports.items():
-            run = self.observations[oid][4]
+            obs = self.observations[oid]
+            run = obs[4]
             members = per_run[run]
+            ctx = json.loads(obs[6])
+            previous = json.loads(existing[oid][6]).get("campaign_evidence") if oid in existing else None
+            # Retain the immutable layout of archives already published by older releases.
+            reuse = not previous or previous.get("coordinate_storage") == "representation"
+            if reuse and any(r["matched"] for r in details):
+                if oid in self.inserts:
+                    structure, _, source = self.inserts[oid]
+                    check(structure[:3] == (ctx["representation_id"], obs[1], obs[2])
+                          and digest(source.read_bytes()) == ctx["structure_digest"], "Unverified pose")
+                else:
+                    stored = files.representation(conn, obs[2], obs[1], ctx.get("representation_id"))
+                    reuse = bool(files.verified_coordinate(self.database.root, stored, ctx["structure_digest"]))
+                    check(reuse or not previous, "Missing shared coordinates")
             for report in details:
                 name = report["coordinate"]
+                if reuse and report["matched"]:
+                    check(Path(name).stem == ctx["structure_digest"], "Conflicting pose identity")
+                    report["coordinate_storage"] = "representation"
+                    self.counts["shared_coordinates"] += 1
+                    continue
                 members[name] = self.coordinates[name], Path(name).stem
             data = encoded(dict(observation=oid, run=run, reports=details)).encode()
             members[oid + ".json"] = data, digest(data)
@@ -332,6 +351,8 @@ class Plan:
                 ctx = json.loads(obs[6])
                 ctx["campaign_evidence"] = dict(node=self.node, bundle=bundle, sha256=sha,
                                                 count=len(reports[oid]), checks=exact_checks(reports[oid]))
+                if any(r.get("coordinate_storage") for r in reports[oid]):
+                    ctx["campaign_evidence"]["coordinate_storage"] = "representation"
                 obs = (*obs[:6], encoded(ctx), obs[7])
                 self.observations[oid] = obs
                 if oid in self.inserts:
