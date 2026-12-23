@@ -20,7 +20,7 @@ import streamlit.components.v1 as components
 
 from mn_molecular_design_studio.pipeline_graph import (
     ACTIVE_LEARNING_LAYOUT, NODE_CATALOG, clean_graph, fingerprint, is_screening_graph,
-    find_definition, get_shared_pipeline_template, list_definitions, list_pipeline_templates, list_shared_pipeline_templates,
+    find_definition, get_shared_pipeline_template, list_definitions,
     list_versions, migrate_template_graph, new_graph, screening_graph_issues,
     shared_template_starting_points, template_draft, validate_graph,
 )
@@ -1639,7 +1639,7 @@ def _open_saved_pipeline(prefix, draft):
 _TEMPLATE_VIEW_PREFIX = "visual-pipeline-shared-template"
 
 
-def _open_template_view(template_id, return_prefix, project_id, *, working_routes=None):
+def _open_template_view(template_id, return_prefix, project_id, *, working_routes=None, preset=None):
     working_routes = {} if working_routes is None else working_routes
     template = working_routes.get(template_id) or get_shared_pipeline_template(template_id)
     _activate_graph(_TEMPLATE_VIEW_PREFIX, template["graph"])
@@ -1649,6 +1649,7 @@ def _open_template_view(template_id, return_prefix, project_id, *, working_route
     st.session_state[_TEMPLATE_VIEW_PREFIX + "-open"] = {
         "id": template_id, "revision": template["revision"], "return_prefix": return_prefix,
         "return_project": project_id, "working_routes": working_routes,
+        "preset": preset,
     }
 
 
@@ -1758,13 +1759,15 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
         section_key = prefix + "-library-section"
         if next_section := st.session_state.pop(prefix + "-library-next-section", None):
             st.session_state[section_key] = next_section
-        st.session_state.setdefault(section_key, "Saved pipelines")
+        has_work = bool(definitions or archived or st.session_state.get(prefix + "-graph"))
+        st.session_state.setdefault(section_key, "Saved pipelines" if has_work else "Templates")
         with controls_ui.header("pipelines-header"):
             controls_ui.title(st, "Pipelines")
             if controls_ui.primary("New pipeline", prefix + "-new", "add"):
                 start_new_pipeline(prefix)
                 st.rerun()
-        sections = ["Saved pipelines", "Templates", "Runs"]
+        sections = ["Saved pipelines", "Templates"] if has_work else ["Templates", "Saved pipelines"]
+        sections.append("Runs")
         if pipeline_level(preset) != BASIC:
             sections.append("Row cleanup")
             if not preset:
@@ -1808,51 +1811,32 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
                     _change_pipeline_trash(prefix, item, project_id, submit_api, trashed=False)
             return
         if section == "Templates":
-            shared = list_shared_pipeline_templates()
-            query = controls_ui.search("Find a template", "Name, identifier or description",
-                                       prefix + "-template-search").casefold()
-            shared = [item for item in shared if all(term in " ".join(
-                str(item.get(field) or "") for field in ("name", "id", "description")
-            ).casefold() for term in query.split())]
-            cards = st.columns(3)
-            for index, item in enumerate(shared):
-                template_id = item["id"]
-                with cards[index % len(cards)], st.container(border=True):
-                    if st.button(item["name"], key=prefix + "-template-" + template_id, width="stretch",
-                                 help="Open the template canvas"):
-                        try:
-                            _open_template_view(template_id, prefix, project_id)
-                            st.rerun()
-                        except (ValueError, OSError, LookupError) as exc:
-                            st.error(str(exc))
-                    if item.get("description"):
-                        st.caption(item["description"])
-                    if item.get("saved_at"):
-                        st.caption(f"Updated {item['saved_at'][:10]} UTC")
+            from .pipeline_templates_ui import gallery
 
-            saved_templates = list_pipeline_templates(owner_id, project_id) if project_id else []
-            saved_templates = [item for item in saved_templates if all(term in item["name"].casefold()
-                                                                       for term in query.split())]
-            if not shared and not saved_templates:
-                st.info("No templates match this search.")
-            if saved_templates:
-                st.subheader("Previously saved in this project")
-                columns = st.columns(3)
-                for index, item in enumerate(saved_templates):
-                    with columns[index % len(columns)], st.container(border=True):
-                        st.write(item["name"])
-                        st.caption(f"{item['steps']} {'step' if item['steps'] == 1 else 'steps'} · Saved {item['created_at'][:10]}")
-                        if st.button("Create from template", key=prefix + "-use-saved-template-" + item["id"], width="stretch"):
-                            try:
-                                result = submit_api(f"/api/v1/pipelines/saved-templates/{item['id']}/use",
-                                                    {"project_id": project_id})
-                                _activate_graph(prefix, result["graph"])
-                                st.session_state[prefix + "-restore-viewport"] = True
-                                st.rerun()
-                            except (ValueError, RuntimeError, OSError, LookupError, KeyError) as exc:
-                                st.error(str(exc))
+            with controls_ui.header("pipeline-template-heading"):
+                st.subheader("What would you like to do?", anchor=False, width="content")
+                if st.button("Start from inputs", icon=":material/database:", key=prefix + "-from-inputs"):
+                    st.session_state[prefix + "-choose-inputs"] = not st.session_state.get(prefix + "-choose-inputs")
+            if st.session_state.get(prefix + "-choose-inputs"):
+                with st.container(border=True):
+                    draft = _guided_saved_inputs(prefix + "-library-inputs", preset)
+                    if draft:
+                        _activate_graph(prefix, template_draft(draft))
+                        st.session_state.pop(prefix + "-choose-inputs", None)
+                        st.rerun()
+            choice = gallery(prefix, owner_id, project_id, preset)
+            if choice:
+                action, item = choice
+                try:
+                    if action == "preview":
+                        _open_template_view(item.key, prefix, project_id, preset=preset)
+                    else:
+                        _activate_graph(prefix, template_draft(item.graph))
+                        st.session_state[prefix + "-last-template"] = item.key
+                    st.rerun()
+                except (ValueError, RuntimeError, OSError, LookupError) as exc:
+                    st.error(str(exc))
             return
-
         if not project_id:
             st.info("Choose a project to access saved pipelines and run history.")
         elif not definitions:
@@ -2148,6 +2132,14 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
             project_id = None if opened_template else project_selector("visual-pipeline")
     else:
         project_id = None if opened_template else project_selector("visual-pipeline")
+        if opened_template:
+            preset = opened_template.get("preset")
+    if preset and starting_points:
+        from .pipeline_templates import catalog
+        entries, _ = catalog(owner_id, None, preset)
+        allowed = {entry.key for entry in entries}
+        starting_points = [dict(point, routes=routes) for point in starting_points
+                           if (routes := [r for r in point["routes"] if r["id"] in allowed])]
     level = pipeline_level(preset)
     prefix = _TEMPLATE_VIEW_PREFIX if opened_template else f"visual-pipeline-{project_id or 'unassigned'}"
     state_key = prefix + "-graph"
@@ -2449,7 +2441,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                                     "restore_viewport": can_edit_templates or st.session_state.get(prefix + "-restore-viewport"),
                                 }
                                 _open_template_view(requested, opened_template["return_prefix"],
-                                                    opened_template["return_project"], working_routes=working_routes)
+                                                    opened_template["return_project"], working_routes=working_routes, preset=preset)
                                 st.rerun()
                         if action_type == "save" and can_edit_templates:
                             saved = submit_api("/api/v1/pipelines/shared-templates/save", {
@@ -2469,6 +2461,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                             )
                             if action_type == "use_template":
                                 _activate_graph(destination, template_draft(graph))
+                                st.session_state[destination + "-last-template"] = opened_template["id"]
                                 st.session_state[destination + "-restore-viewport"] = (
                                     can_edit_templates or st.session_state.get(prefix + "-restore-viewport", False)
                                 )

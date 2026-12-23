@@ -45,6 +45,7 @@ def test_saved_input_routes_have_valid_connections_and_independent_drafts():
 def test_remove_inputs_without_removing_method_settings():
     graph = graphs.get_shared_pipeline_template("protein_design")["graph"]
     target, _, design, prediction, _ = graph["nodes"]
+    graph["nodes"][1]["data"]["interface_overrides"] = {"target_chains": "Z", "hotspots": "Z95"}
     target["data"]["params"].update(target_chains="Z", hotspots="Z78", coldspots="Z90",
                                      target_source_molecule_id="private", target_pdb="/private/example.pdb")
     design["data"]["params"].update(sequences=11, design_chains="Z", fixed_residues="Z89")
@@ -53,6 +54,7 @@ def test_remove_inputs_without_removing_method_settings():
     draft = graphs.template_draft(graph)
     assert before == graph
     assert "private" not in json.dumps(draft)
+    assert "interface_overrides" not in draft["nodes"][1]["data"]
     assert draft["edges"] == before["edges"]
     target, _, design, prediction, _ = [n["data"]["params"] for n in draft["nodes"]]
     assert target["target_chains"] == "A" and not target["hotspots"] and not target["coldspots"]
@@ -86,3 +88,54 @@ def test_broken_template_does_not_hide_others_and_preset_filters_new_steps():
     assert key not in {e.key for e in entries}
     entries, _ = catalog("owner", None, {"nodes": ["md_source", "md_analysis", "results"]})
     assert [e.key for e in entries] == ["md_analysis"]
+
+
+def test_gallery_filters_variants_and_uses_actual_graph_for_preview():
+    import xml.etree.ElementTree as ET
+    from mn_molecular_design_studio.pipeline_templates_ui import _cards, diagram
+
+    entries, _ = catalog("owner", None, None)
+    cards, methods = _cards(entries, "", "All", None)
+    assert len(cards) == len(graphs.SHARED_TEMPLATE_STARTERS)
+    assert len(methods) == 10
+    assert _cards(entries, "rfd4", "MD", None) == ([], [])
+    cards, _ = _cards(entries, "rfd4 openbind", "Proteins", None)
+    assert [c.key for c in cards] == ["protein_design_rfd4_openbind_cuda"]
+    cards, _ = _cards(entries, "", "All", "md_analysis")
+    assert cards[0].key == "md_analysis"
+    for entry in entries:
+        graph = copy.deepcopy(entry.graph)
+        graph["nodes"][0]["data"]["label"] = 'Name <script> & "test"'
+        image = ET.fromstring(diagram(graph))
+        assert not image.findall(".//{*}script")
+        assert len(image.findall(".//{*}g")) == len(graph["nodes"])
+        assert len(image.findall(".//{*}path")) == len(graph["edges"])
+
+
+def library_app(monkeypatch, project="test"):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import pipeline_graph_ui
+
+    monkeypatch.setattr(pipeline_graph_ui, "_component", lambda: lambda **kwargs: None)
+    return AppTest.from_string(f"""
+from mn_molecular_design_studio.pipeline_graph_ui import render_pipeline_builder
+render_pipeline_builder(owner_id="owner", project_selector=lambda _: {project!r},
+    submit_api=lambda *a: (_ for _ in ()).throw(AssertionError("Unexpected submission")),
+    search_jobs=lambda **k: {{"items": []}})
+""", default_timeout=10).run()
+
+
+def test_new_project_starts_in_templates_and_can_recover_from_empty_search(monkeypatch):
+    app = library_app(monkeypatch)
+    prefix = "visual-pipeline-test"
+    assert not app.exception
+    assert app.segmented_control(key=prefix + "-library-section").value == "Templates"
+    app.segmented_control(key=prefix + "-template-topic").set_value("MD").run()
+    app.text_input(key=prefix + "-template-search").set_value("RFD4").run()
+    assert not app.exception and app.info
+    app.button(key=prefix + "-template-clear").click().run()
+    assert not app.exception and app.button(key=prefix + "-template-protein_design")
+    app.button(key=prefix + "-template-route-protein_design_redesign").click().run()
+    assert not app.exception
+    assert prefix + "-graph" not in app.session_state
+    assert app.session_state["visual-pipeline-shared-template-open"]["id"] == "protein_design_redesign"

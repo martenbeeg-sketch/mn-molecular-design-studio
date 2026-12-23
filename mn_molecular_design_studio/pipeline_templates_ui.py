@@ -1,0 +1,147 @@
+"""Search and compare portable pipeline templates before creating a draft."""
+from __future__ import annotations
+
+from base64 import b64encode
+from collections import defaultdict
+from graphlib import TopologicalSorter
+from html import escape
+
+import streamlit as st
+
+from . import workspace_controls as controls
+from .pipeline_templates import catalog
+
+
+def diagram(graph):
+    """Lay out the real wires by dependency depth, independent of canvas pan and zoom."""
+    nodes = {n["id"]: n["data"] for n in graph["nodes"]}
+    parents = {key: set() for key in nodes}
+    for wire in graph["edges"]:
+        if not wire.get("loop_back"):
+            parents[wire["target"]].add(wire["source"])
+    layers, depth = defaultdict(list), {}
+    for key in TopologicalSorter(parents).static_order():
+        depth[key] = max((depth[p] + 1 for p in parents[key]), default=0)
+        layers[depth[key]].append(key)
+
+    width, height = 360, 82
+    step = (width - 12) / len(layers)
+    points = {}
+    for i, layer in layers.items():
+        for j, key in enumerate(layer):
+            points[key] = (6 + step * (i + .5), 12 + 54 * (j + .5) / len(layer))
+
+    title = escape(" · ".join(data["label"] for data in nodes.values()), quote=True)
+    parts = [f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{title}" '
+             'style="width:100%;max-height:90px;display:block" xmlns="http://www.w3.org/2000/svg">',
+             '<rect width="360" height="82" rx="9" fill="#ecf2ef"/>']
+    for wire in graph["edges"]:
+        x, y = points[wire["source"]]
+        u, v = points[wire["target"]]
+        if wire.get("loop_back"):
+            path = f"M{x} {y} V76 H{u} V{v}"
+            style = 'stroke="#c58d42" stroke-dasharray="3 3"'
+        else:
+            mid = (x + u) / 2
+            path = f"M{x} {y} C{mid} {y} {mid} {v} {u} {v}"
+            style = 'stroke="#8aa59b"'
+        parts.append(f'<path d="{path}" fill="none" {style} stroke-width="1.6"/>')
+    simple = len(nodes) <= 5 and max(map(len, layers.values())) == 1
+    for key, (x, y) in points.items():
+        data = nodes[key]
+        output = data["kind"] in {"results", "active_results"}
+        color = "#99702d" if output else "#29725d" if not parents[key] else "#6264aa"
+        label = data["label"].split(" · ")[0]
+        if simple:
+            label = "Results" if output else {
+                "target": "Target", "tile_complex_prepare": "Preparation",
+                "docked_pose_source": "Docked poses", "docked_pose_assess": "Assessment",
+                "docked_pose_rank": "MD shortlist",
+            }.get(data["kind"], label)
+            limit = int((step - 5) / 5.4)
+            short = label if len(label) <= limit else label[:limit - 1] + "…"
+            parts.append(f'<text x="{x}" y="67" font-family="sans-serif" font-size="10" fill="#213f37" '
+                         f'text-anchor="middle">{escape(short)}</text>')
+        r = 9 if simple else min(7, step * .27, 21 / len(layers[depth[key]]))
+        parts.append(f'<g><title>{escape(data["label"])}</title>'
+                     f'<rect x="{x-r}" y="{y-r}" width="{2*r}" height="{2*r}" rx="{r if not parents[key] else r*.42}" '
+                     f'fill="{color}"/><circle cx="{x}" cy="{y}" r="{r*.32}" fill="white"/></g>')
+    return "".join(parts) + "</svg>"
+
+
+def show_diagram(graph):
+    # Streamlit sanitizes inline SVG. A self-contained image also avoids a
+    # media-server round trip for every card on each filter change.
+    encoded = b64encode(diagram(graph).encode()).decode("ascii")
+    labels = escape(" · ".join(node["data"]["label"] for node in graph["nodes"]), quote=True)
+    st.html(f'<img src="data:image/svg+xml;base64,{encoded}" alt="{labels}" '
+            'style="width:100%;height:90px;display:block;object-fit:contain;background:#ecf2ef;border-radius:9px"/>')
+
+
+def _cards(entries, query, topic, recent):
+    matches = [item for item in entries if item.matches(query, topic)]
+    # Only one design card by default. Searching for a method previews that
+    # method instead of the family's default. Every route is still selectable.
+    grouped = [item for item in matches if item.group]
+    chosen = next((item for item in grouped if item.key == recent), None)
+    if grouped:
+        chosen = chosen or grouped[0]
+    cards = [item for item in matches if not item.group or item == chosen]
+    cards.sort(key=lambda item: (item.key != recent, item.origin != "Project"))
+    return cards, grouped
+
+
+def gallery(prefix, owner_id, project_id, preset):
+    entries, errors = catalog(owner_id, project_id, preset)
+    base = prefix + "-template"
+    with controls.header(base + "-filters"):
+        topic = st.segmented_control("Template category", ["All", "Small molecules", "Proteins", "MD", "Analysis"],
+                                     key=base + "-topic", default="All", required=True, wrap=True,
+                                     label_visibility="collapsed")
+        query = controls.search("Find a template", "Search by template, tool or input", base + "-search", width=300)
+    recent = st.session_state.get(prefix + "-last-template")
+    cards, routes = _cards(entries, query, topic, recent)
+    if errors:
+        st.warning(f"Could not open {len(errors)} saved {'template' if len(errors) == 1 else 'templates'}. "
+                   "Check the saved steps and connections.")
+    if not cards:
+        if entries:
+            st.info("No templates match. Try another tool name or clear the filters.")
+            st.button("Clear filters", key=base + "-clear", on_click=st.session_state.update,
+                      args=({base + "-topic": "All", base + "-search": ""},))
+        else:
+            st.info("No complete templates in this tool view. Start from inputs or choose another preset.")
+        return
+
+    for index, item in enumerate(cards):
+        if index % 2 == 0:
+            row = st.columns(2)
+        with row[index % 2], st.container(border=True, gap="xsmall"):
+            key = item.key
+            project = item.origin == "Project"
+            if project:
+                st.text(item.name)
+            elif st.button(item.name, key=base + "-" + key, type="tertiary",
+                           icon=":material/visibility:", help="Preview the full canvas"):
+                return "preview", item
+            steps = len(item.graph["nodes"])
+            tag = "Recently used" if key == recent else item.origin
+            st.caption(f"{tag} · {steps} {'step' if steps == 1 else 'steps'} · {item.level}")
+            show_diagram(item.graph)
+            if item.description:
+                st.write(item.description)
+            sources = " + ".join(n["data"]["label"] for n in item.sources)
+            st.caption("Inputs · " + sources)
+            with st.container(horizontal=True, vertical_alignment="center"):
+                use_key = prefix + "-use-saved-template-" + key if project else base + "-use-" + key
+                if st.button("Use template", key=use_key, icon=":material/arrow_forward:"):
+                    return "use", item
+                if item.group and len(routes) > 1:
+                    with st.popover(f"{len(routes)} methods", icon=":material/account_tree:"):
+                        for group in dict.fromkeys(route.group for route in routes):
+                            st.caption(group)
+                            for route in routes:
+                                if route.group == group:
+                                    label = route.name if route.key != "protein_design" else "RFdiffusion3 · separate evaluation"
+                                    if st.button(label, key=base + "-route-" + route.key, type="tertiary"):
+                                        return "preview", route

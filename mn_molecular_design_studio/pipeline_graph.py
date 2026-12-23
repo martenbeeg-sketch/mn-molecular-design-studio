@@ -3700,6 +3700,7 @@ def _portable_template_graph(graph):
         data = node["data"]
         if data.pop("retained_run_dir", ""):
             data["enabled"] = True
+        data.pop("interface_overrides", None)
         params = _template_settings(data["params"], fields=NODE_CATALOG[data["kind"]]["fields"])
         for key in ("engine_overrides_json", "options_json"):
             if params.get(key):
