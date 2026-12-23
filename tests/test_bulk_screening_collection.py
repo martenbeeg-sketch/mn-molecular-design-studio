@@ -841,3 +841,14 @@ def test_retained_file_only_saves_selected_model(bulk):
     assert json.loads(context)["source_model_count"] == 2
     assert obs["structure_digest"] == Path(path).stem != obs["source_pose_sha256"]
     assert pose.read_bytes().count(b"MODEL") == 2
+
+
+def test_size_estimate_does_not_publish_or_create_receptors(bulk, monkeypatch):
+    from mn_molecular_design_studio import import_size, molecular_database_results
+    run, db = bulk
+    monkeypatch.setattr(molecular_database_results, "_authorized_run", lambda *args: (run,))
+    data = run / "artifacts/active_learning"
+    preview = import_size.ranked(run, USER, 2)
+    assert preview.rows == 2 and preview.coordinates == (data / "retained_poses/top.pdbqt").stat().st_size
+    assert not (data / "receptor.pdb").exists() and not (data / "external_results.json").exists()
+    assert import_size.ranked(run, USER, 0, ["original-1"]).coordinates == 0

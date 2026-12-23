@@ -107,6 +107,11 @@ def test_exact_docking_rows_keep_one_receptor_and_both_poses(database):
         rows = docking.pose_rows(stream, lambda raw: docking.local_pose(run, raw))
     source = reg.Source(run, "pose", rows)
     plan = reg.preview(source, A, database=database)
+    from mn_molecular_design_studio import import_size
+    preview = import_size.selection(plan)
+    assert preview.extra_models == 1
+    assert preview.coordinates == receptor.stat().st_size + (run / "a.pdbqt").stat().st_size + len(
+        "MODEL 2\nREMARK pose c\nENDMDL\n")
     group = reg.save(plan, A, "Docked", database=database)
     with database.connection() as conn:
         poses = [json.loads(row[0]) for row in conn.execute(
@@ -180,6 +185,9 @@ def test_add_verified_followup_later_without_duplicating_the_original(database, 
     _followup(database, models, label="wrong-digest", sha="d" * 64)
     plan = reg.preview(selected, A, database=database)
     assert plan.exists and [a.root.name for a in plan.analyses] == ["qc"]
+    from mn_molecular_design_studio import import_size
+    estimate = import_size.selection(plan)
+    assert estimate.coordinates == 0 and estimate.reports > 0
     assert not reg.preview(models.subset([1]), A, database=database).analyses
     reg.save(plan, A, "", database=database, include_analyses=True)
     again = reg.preview(selected, A, database=database)

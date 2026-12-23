@@ -19,6 +19,9 @@ class Analysis:
     tool: str
     candidate: dict
     report: str
+    report_bytes: int = 0
+    coordinate_digest: str = ""
+    coordinate_bytes: int = 0
 
     @property
     def key(self):
@@ -135,6 +138,7 @@ def discover(plan, user):
             if not entry:
                 continue
             report = ""
+            bundle = None
             if tool == scope_reports.METHOD:
                 try:
                     bundle = scope_reports.evaluation_files(run, candidate)
@@ -144,6 +148,10 @@ def discover(plan, user):
                 if not report:
                     plan.unverified = True
             analysis = Analysis(entry.identity, run, tool, candidate, report)
+            if bundle:
+                analysis.report_bytes = len(bundle[3]) + len(_json(bundle[1]).encode())
+                analysis.coordinate_digest = bundle[1]["digest"]
+                analysis.coordinate_bytes = len(bundle[2])
             linked[analysis.key] = analysis
     return list(linked.values())
 

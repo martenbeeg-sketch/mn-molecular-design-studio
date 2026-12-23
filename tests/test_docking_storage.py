@@ -43,3 +43,20 @@ def test_sdf_and_single_file():
     single, _ = selected_file(item, dict(pose_index=2))
     assert single["content"] == b"two\n$$$$\n"
     assert selected_file(single, dict(pose_index=2)) == (single, {})
+
+
+def test_size_review_rechecks_changed_selection():
+    from streamlit.testing.v1 import AppTest
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio import import_size
+n = st.number_input("Rows", value=10)
+if import_size.review("selection", ("user", n), lambda: import_size.Estimate(n, 1000, 10000, unmeasured=1)):
+    st.button("Import")
+""").run(timeout=15)
+    assert not app.exception and len(app.button) == 1
+    app.button[0].click().run()
+    assert not app.exception and len(app.button) == 2
+    assert "11.0 KB" in app.markdown[0].value and "unmeasured" in app.markdown[0].value
+    app.number_input[0].set_value(11).run()
+    assert not app.exception and len(app.button) == 1

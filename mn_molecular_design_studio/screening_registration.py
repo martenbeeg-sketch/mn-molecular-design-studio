@@ -125,8 +125,13 @@ def render_registration(run, user, *, node=""):
                                help=item.run, disabled=item == current, key=f"register-{run}-{item.run}"):
                     if item != current:
                         selected.append(item)
-            if st.button("Register selected results", type="primary", key="confirm-screen-" + run,
-                         disabled=read_only_workspace() or bool(info and not selected)):
+            from . import import_size
+            disabled = read_only_workspace() or bool(info and not selected)
+            items = [current, *selected]
+            reviewed = import_size.review("screen-" + run, (user["id"], [i.signature for i in items]),
+                                          lambda: import_size.campaigns(items), screening=True, disabled=disabled)
+            if reviewed and st.button("Register selected results", type="primary", key="confirm-screen-" + run,
+                                      disabled=disabled):
                 with st.spinner("Checking candidates and saved measurements…"):
                     register(user, current, selected)
                 st.rerun()

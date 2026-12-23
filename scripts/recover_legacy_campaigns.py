@@ -363,7 +363,15 @@ class Plan:
         facts = [self.access, self.node, sorted(self.bundles),
                  sorted((oid, digest(encoded((s, o)).encode())) for oid, (s, o, _) in self.inserts.items()),
                  sorted((oid, digest(new.encode()), digest(old.encode())) for oid, (new, old) in self.updates.items())]
+        portable = {s[3]: path for s, _, path in self.inserts.values() if not Path(s[3]).exists()}
+        coordinate_bytes = sum(path.stat().st_size for path in portable.values())
+        from mn_molecular_design_studio import analysis_files as files
+        analysis_bytes = sum(len(data) if isinstance(data, bytes) else data.stat().st_size
+                             for key, members in self.bundles.items()
+                             if not files.receipt(files.location(self.database.root, self.node, key))
+                             for data, _ in members.values())
         return dict(**self.counts, add=len(self.inserts), update=len(self.updates),
+                    new_coordinate_bytes=coordinate_bytes, new_analysis_bytes_uncompressed=analysis_bytes,
                     bundles=len(self.bundles), digest=digest(encoded(facts).encode()))
 
     def store(self):
