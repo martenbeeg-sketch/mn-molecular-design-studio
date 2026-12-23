@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from mn_molecular_design_studio.runtime import app_home
+from mn_molecular_design_studio import workshop_identity as workshop
 
 _SCRYPT_N = 1 << 15
 _SCRYPT_R = 8
@@ -37,7 +38,7 @@ def is_development_mode() -> bool:
     """Return whether this process explicitly opted into local dev access."""
     import os
 
-    return os.environ.get("MN_MOLECULAR_DESIGN_STUDIO_AUTH_MODE", "production").strip().casefold() in {
+    return not workshop.enabled() and os.environ.get("MN_MOLECULAR_DESIGN_STUDIO_AUTH_MODE", "production").strip().casefold() in {
         "development",
         "dev",
     }
@@ -60,7 +61,7 @@ def development_user() -> dict[str, Any]:
 
 
 def _database_path() -> Path:
-    path = app_home() / "database" / "user_access.sqlite3"
+    path = app_home() / "database" / (workshop.DATABASE if workshop.enabled() else "user_access.sqlite3")
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
         path.parent.chmod(0o700)
@@ -94,6 +95,8 @@ def _stamp(value: datetime | None = None) -> str:
 
 def _connect() -> sqlite3.Connection:
     path = _database_path()
+    if workshop.enabled():
+        return workshop.connection(path)
     connection = sqlite3.connect(path, timeout=20)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA busy_timeout=20000")
@@ -246,6 +249,7 @@ def user_count() -> int:
 
 def create_initial_admin(username: str, display_name: str, password: str, *, preserve_development_owner: bool = False) -> dict[str, Any]:
     """Create the first and only bootstrap admin; intended for the local CLI."""
+    workshop.local_only()
     if type(preserve_development_owner) is not bool:
         raise ValueError("Development-owner preservation must be explicitly enabled or disabled.")
     normalized = _normalize_username(username)
@@ -279,6 +283,7 @@ def create_initial_admin(username: str, display_name: str, password: str, *, pre
 
 def reset_admin_password(username: str, password: str) -> None:
     """Recover the admin account from the machine that hosts the local Studio."""
+    workshop.local_only()
     normalized = _normalize_username(username)
     encoded_password = _password_hash(password)
     with _connection() as connection:
@@ -300,6 +305,7 @@ def create_user(
     *,
     actor: dict[str, Any],
 ) -> dict[str, Any]:
+    workshop.local_only()
     _require_admin_actor(actor)
     normalized = _normalize_username(username)
     clean_name = " ".join(str(display_name or "").split()) or normalized
@@ -331,6 +337,8 @@ def create_user(
 
 
 def list_users() -> list[dict[str, Any]]:
+    if workshop.enabled():
+        return workshop.refresh(_database_path())
     with _read_connection() as connection:
         rows = connection.execute(
             "SELECT id, username, display_name, role, must_change_password, disabled, created_at, updated_at "
@@ -395,6 +403,9 @@ def _require_browser_session(connection: sqlite3.Connection, digest: str) -> str
 
 
 def create_mcp_pairing(browser_token: str) -> tuple[str, str]:
+    if workshop.enabled():
+        result = workshop.request("pair", token=browser_token)
+        return result["code"], result["expires_at"]
     code = secrets.token_urlsafe(24)
     digest = hashlib.sha256(browser_token.encode("utf-8")).hexdigest()
     with _connection(replicate_identity=False) as connection:
@@ -413,6 +424,12 @@ def create_mcp_pairing(browser_token: str) -> tuple[str, str]:
 
 
 def redeem_mcp_pairing(code: str) -> tuple[dict[str, Any], str] | None:
+    if workshop.enabled():
+        try:
+            result = workshop.request("redeem", code=code)
+        except PermissionError:
+            return None
+        return result["user"], result["access_token"]
     if not re.fullmatch(r"[A-Za-z0-9_-]{32}", code):
         return None
     digest = hashlib.sha256(code.encode("utf-8")).hexdigest()
@@ -432,6 +449,8 @@ def redeem_mcp_pairing(code: str) -> tuple[dict[str, Any], str] | None:
 
 
 def revoke_mcp_sessions(browser_token: str) -> None:
+    if workshop.enabled():
+        return workshop.request("disconnect", token=browser_token)
     digest = hashlib.sha256(browser_token.encode("utf-8")).hexdigest()
     with _connection(replicate_identity=False) as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -451,6 +470,12 @@ def authenticate(username: str, password: str) -> tuple[dict[str, Any], str, str
     if cluster_config.is_worker():
         from mn_molecular_design_studio.cluster.identity_auth import authenticate as cluster_authenticate
         return cluster_authenticate(username, password)
+    if workshop.enabled():
+        try:
+            result = workshop.request("login", username=username, password=password)
+        except PermissionError:
+            return None
+        return result["user"], result["access_token"], result["expires_at"]
     try:
         normalized = _normalize_username(username)
     except ValueError:
@@ -483,6 +508,11 @@ def resolve_session(token: object) -> dict[str, Any] | None:
     if cluster_config.is_worker():
         from mn_molecular_design_studio.cluster.identity_auth import resolve
         return resolve(token)
+    if workshop.enabled() and isinstance(token, str) and token:
+        try:
+            return workshop.request("me", token=token)
+        except PermissionError:
+            return None
     if not isinstance(token, str) or not token:
         return None
     digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -502,6 +532,8 @@ def revoke_session(token: object) -> None:
     if cluster_config.is_worker():
         from mn_molecular_design_studio.cluster.identity_auth import revoke
         return revoke(token)
+    if workshop.enabled() and isinstance(token, str) and token:
+        return workshop.request("logout", token=token)
     if not isinstance(token, str) or not token:
         return
     digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -509,13 +541,20 @@ def revoke_session(token: object) -> None:
         connection.execute("DELETE FROM sessions WHERE token_hash=?", (digest,))
 
 
-def change_password(user_id: str, new_password: str, *, current_password: str | None = None, forced: bool = False) -> None:
+def change_password(user_id: str, new_password: str, *, current_password: str | None = None,
+                    forced: bool = False, session_token: str | None = None) -> None:
     from mn_molecular_design_studio.cluster import config as cluster_config
     if cluster_config.is_worker():
         from mn_molecular_design_studio.cluster import identity_auth, transport
         transport.request("/api/v1/auth/password", {"new_password": new_password, "current_password": current_password},
                           token=identity_auth.current_token(), method="POST")
         return
+    if workshop.enabled():
+        try:
+            return workshop.request("password", token=session_token, subject=user_id, forced=forced,
+                                    new_password=new_password, current_password=current_password)
+        except PermissionError:
+            raise ValueError("Sign in to Workshop again.") from None
     encoded_password = _password_hash(new_password)
     with _connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
@@ -534,6 +573,7 @@ def change_password(user_id: str, new_password: str, *, current_password: str | 
 
 
 def reset_user_password(user_id: str, temporary_password: str, *, actor: dict[str, Any]) -> None:
+    workshop.local_only()
     _require_admin_actor(actor)
     encoded_password = _password_hash(temporary_password)
     with _connection() as connection:
@@ -549,6 +589,7 @@ def reset_user_password(user_id: str, temporary_password: str, *, actor: dict[st
 
 
 def set_user_disabled(user_id: str, disabled: bool, *, actor: dict[str, Any]) -> None:
+    workshop.local_only()
     _require_admin_actor(actor)
     actor_id = str(actor.get("id") or "")
     with _connection() as connection:
@@ -591,6 +632,8 @@ def project_team(user, project_id):
     if not project_id or not user.get("id") or user.get("disabled"):
         raise PermissionError("An active account and project are required.")
     require_project_access(user, project_id)
+    if workshop.enabled():
+        workshop.refresh(_database_path())
     with _read_connection() as connection:
         members = connection.execute(
             "SELECT u.id, u.display_name FROM users u JOIN project_memberships m ON u.id=m.user_id "
@@ -625,6 +668,8 @@ def grant_project_access(
     }
     if project_id not in project_ids:
         raise ValueError("Project not found.")
+    if workshop.enabled():
+        workshop.refresh(_database_path())
     with _connection() as connection:
         connection.execute(
             "INSERT INTO project_memberships(project_id, user_id, granted_by, granted_at) VALUES (?, ?, ?, ?) "
@@ -649,6 +694,8 @@ def save_project_memberships(user_id, *, actor, visible, expected, requested):
     if not (expected | requested) <= visible:
         raise ValueError("Check the selected projects and try again.")
     available = {p["id"] for p in load_organization().get("projects", []) if project_writable(p)}
+    if workshop.enabled():
+        workshop.refresh(_database_path())
     if not visible <= available:
         raise ValueError("Available projects changed. Reload the page before saving.")
     with _connection() as connection:

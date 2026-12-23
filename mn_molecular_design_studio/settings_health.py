@@ -28,6 +28,9 @@ def _count(path, statement):
 
 
 def _accounts(path):
+    from . import workshop_identity
+    if workshop_identity.enabled():
+        path = path.with_name(workshop_identity.DATABASE)
     if not path.is_file():
         return {}
     try:

@@ -59,6 +59,7 @@ from mn_molecular_design_studio.engine.workflow_engine.services.workflow_automat
     workflow_schema,
 )
 from mn_molecular_design_studio.release import release_info
+from mn_molecular_design_studio import workshop_identity
 
 
 app = FastAPI(
@@ -74,6 +75,12 @@ if _cors_origins:
                        allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "Range"],
                        expose_headers=["Content-Disposition", "Content-Length", "Content-Range", "Accept-Ranges", "X-Studio-Submission-State"])
 _bearer = HTTPBearer(auto_error=False)
+
+
+@app.exception_handler(workshop_identity.Unavailable)
+async def workshop_unavailable(request, exc):
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
 
 
 @app.middleware("http")
@@ -655,6 +662,7 @@ def logout(credentials: HTTPAuthorizationCredentials | None = Depends(_bearer), 
 @app.post("/api/v1/auth/password")
 def update_password(
     payload: PasswordChangeRequest,
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
     user: dict[str, Any] = Depends(_session_user),
 ) -> dict[str, str]:
     if user.get("mcp_session"):
@@ -665,6 +673,7 @@ def update_password(
             payload.new_password,
             current_password=payload.current_password,
             forced=bool(user.get("must_change_password")),
+            session_token=credentials.credentials if credentials else None,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

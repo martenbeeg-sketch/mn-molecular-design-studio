@@ -63,6 +63,7 @@ from mn_molecular_design_studio.workspace import (
     create_project,
     validate_project_id,
 )
+from mn_molecular_design_studio import workshop_identity
 from mn_molecular_design_studio.auth import (
     accessible_project_ids,
     authenticate,
@@ -186,6 +187,8 @@ def _render_authentication_gate() -> dict:
             for key in list(st.session_state.keys()):
                 del st.session_state[key]
         st.title("Sign in to Molecular Design Studio")
+        if workshop_identity.enabled():
+            st.caption("Use your Lab Workshop account with Studio launch access.")
         with st.form("studio-login-form"):
             username = st.text_input("Username or email")
             password = st.text_input("Password", type="password")
@@ -212,7 +215,7 @@ def _render_authentication_gate() -> dict:
                 st.error("The passwords do not match.")
             else:
                 try:
-                    change_password(str(user["id"]), new_password, forced=True)
+                    change_password(str(user["id"]), new_password, forced=True, session_token=token)
                 except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
                     st.error(str(exc))
                 else:
@@ -225,7 +228,11 @@ def _render_authentication_gate() -> dict:
     return user
 
 
-CURRENT_USER = _render_authentication_gate()
+try:
+    CURRENT_USER = _render_authentication_gate()
+except workshop_identity.Unavailable as exc:
+    st.error(str(exc))
+    st.stop()
 st.session_state["_molecular_database_user"] = CURRENT_USER
 if os.environ.get("MDS_ANALYSIS_WORKSPACE") == "1":
     st.info("Live analysis workspace · uses your real saved Database. Analyses run only after you confirm Queue; results attach to the selected designs.")
@@ -7887,7 +7894,8 @@ def _local_password_form() -> None:
             st.error("The new passwords do not match.")
         else:
             try:
-                change_password(str(CURRENT_USER["id"]), new_password, current_password=current_password)
+                change_password(str(CURRENT_USER["id"]), new_password, current_password=current_password,
+                                session_token=st.session_state.get("studio-session-token"))
             except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
                 st.error(str(exc))
             else:
@@ -7965,7 +7973,7 @@ def _render_account() -> None:
 def _render_user_access() -> None:
     from mn_molecular_design_studio.people_ui import render
     render(CURRENT_USER, _studio_projects(), token=str(st.session_state.get("studio-session-token") or ""),
-           workshop=WORKSHOP, create_account=_local_create_account)
+           workshop=bool(WORKSHOP) or workshop_identity.enabled(), create_account=_local_create_account)
 
 
 def _render_projects() -> None:

@@ -2,7 +2,7 @@
 
 Each record has a Lamport version; clock skew cannot make an old record win.
 Execution records belong to the machine holding the run. Sessions and scientific
-files are never replicated. Account password hashes are private peer metadata.
+files are never replicated. Workshop-managed peers exchange project grants only.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 
 from . import config
+from .. import workshop_identity
 from .. import browser_reviews, browser_shortlist_sync as shortlists
 from .result_history import LABEL_FEATURE, LABEL_KIND, migrate_local_labels, valid_target, validate_label_record
 from .store import Store, encoded
@@ -24,6 +25,7 @@ from .store import Store, encoded
 _mutex = threading.RLock()
 _depth = ContextVar("studio_replication_lock", default=0)
 _importing = ContextVar("studio_replication_import", default=False)
+
 IDENTITY_KINDS = {"user", "membership", "project"}
 USER_FIELDS = ("id", "username", "display_name", "role", "password_hash", "must_change_password", "disabled", "created_at", "updated_at")
 MAX_MOLECULAR_RECORD_BYTES = 8 * 1024 * 1024
@@ -303,6 +305,8 @@ class Replica:
             raise ValueError("Invalid descriptive property sharing setting.")
         molecular_kinds = ("molecule_group", "molecule_entry", "external_library", "complex_review_annotation", "scientific_lineage_page", "entity_name")
         excluded = set(molecular_kinds) if not include_molecular else set()
+        if workshop_identity.enabled():
+            excluded.add("user")
         if not include_review_annotations:
             excluded.add("complex_review_annotation")
         if not include_entity_names:
@@ -399,6 +403,8 @@ class Replica:
                         or not key.startswith(kind + ':') or len(key) > 300
                         or type(counter) is not int or not 0 < counter < 2**62):
                     raise ValueError("Invalid metadata authority or version.")
+                if kind == "user" and workshop_identity.enabled():
+                    continue  # Ignore legacy peers and never journal their password hashes.
                 if len(encoded(record).encode()) > metadata_record_limit(kind):
                     raise ValueError("A metadata record exceeds its synchronization size limit.")
                 # Apply each record under the replica lock, then release it before
@@ -662,6 +668,11 @@ class Replica:
                 projects.append(value)
             workspace.save_organization(dict(org, projects=projects))
             return
+        if workshop_identity.enabled():
+            if kind == "user":
+                return
+            if kind == "membership" and value is not None:
+                workshop_identity.refresh(auth._database_path())
         with auth._connection() as db:
             if kind == 'user':
                 if value is None:
@@ -714,14 +725,16 @@ def capture_identity():
     with locked():
         db = auth._connect()
         try:
-            users = {"user:"+r['id']: dict(r) for r in db.execute('SELECT * FROM users')}
+            users = None if workshop_identity.enabled() else {
+                "user:"+r['id']: dict(r) for r in db.execute('SELECT * FROM users')}
             members = {"membership:"+r['project_id']+':'+r['user_id']: dict(r) for r in db.execute('SELECT * FROM project_memberships')}
         finally:
             db.close()
         projects = {'project:'+p['id']: p for p in workspace.load_organization().get('projects',[])}
         replica = Replica()
         for kind, values in (('user',users), ('project',projects), ('membership',members)):
-            replica.capture(kind, values)
+            if values is not None:
+                replica.capture(kind, values)
 
 
 def sync_peer(peer, snapshot, jobs=None):

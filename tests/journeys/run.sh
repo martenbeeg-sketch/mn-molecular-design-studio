@@ -15,6 +15,7 @@ if [[ ${STUDIO_JOURNEY_STAGE:-} != isolated ]]; then
 fi
 [[ "$HOME" == /run/studio-journeys && ! -e "$HOME" ]]
 [[ $(awk -F: 'NR>2{print $1}' /proc/self/net/dev | xargs) == lo ]] || { echo "Expected a private loopback network" >&2; exit 1; }
+umask 077
 export XDG_RUNTIME_DIR=$HOME/runtime TMPDIR=$HOME/tmp XDG_CACHE_HOME=$HOME/cache
 export XDG_CONFIG_HOME=$HOME/config XDG_DATA_HOME=$HOME/data
 mkdir -p "$XDG_RUNTIME_DIR" "$TMPDIR" "$XDG_CACHE_HOME" "$XDG_DATA_HOME"
@@ -26,7 +27,12 @@ export MN_MOLECULAR_DESIGN_STUDIO_WORKER_CPU_SLOTS=12 MN_MOLECULAR_DESIGN_STUDIO
 export MDS_CLUSTER_HOME=$HOME/cluster MDS_API_BASE_URL=http://127.0.0.1:8766
 export MN_COMPUTE_SCHEDULER_API_URL=http://127.0.0.2:1 MN_COMPUTE_SCHEDULER_STATE_DIR=$HOME/scheduler
 export STREAMLIT_BROWSER_GATHER_USAGE_STATS=false STREAMLIT_SERVER_HEADLESS=true STREAMLIT_SERVER_FILE_WATCHER_TYPE=none
-if [[ ${1:-} != --browser-only ]]; then
+if [[ ${1:-} == --workshop ]]; then
+    [[ $# == 2 && $2 == /* && -f $2/lab/migrate_identity.py ]]
+    export PYTHONPATH=$PYTHONPATH:$2
+    python -B -m pytest -q -p no:cacheprovider --disable-warnings --tb=short tests/journeys/cutover.py
+    export LAB_WORKSHOP_IDENTITY_SOCKET=$HOME/identity.sock
+elif [[ ${1:-} != --browser-only ]]; then
     python -B -m pytest -q -p no:cacheprovider --disable-warnings --tb=short \
         tests/test_{workspace_controls,student_release_acceptance,dataset_preparations,dataset_selection_integrity,dataset_visibility,dataset_access,datasets_ui}.py \
         tests/test_{pipeline_experience,pipeline_execution_review,pipeline_monitor,pipeline_recovery,pipeline_job_hierarchy}.py \

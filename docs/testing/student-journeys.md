@@ -11,7 +11,9 @@ parent `node_modules` directory.
 bash tests/journeys/run.sh
 ```
 
-Use `--browser-only` for a quick repeat of the interactive checks. The full
+Use `--browser-only` for a quick repeat of the interactive checks. To exercise
+[Workshop sign-in and migration](workshop-identity.md), use `--workshop` followed
+by the absolute path of the Workshop release. The full
 command runs the Python acceptance tests before opening the browser. It
 requires no existing Studio process. Both parts run with a read-only checkout,
 a disposable home and private loopback. The runner starts Studio at
