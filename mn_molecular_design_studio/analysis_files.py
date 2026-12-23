@@ -40,6 +40,46 @@ def checksum(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def representation(conn, group, molecule, identifier):
+    """Resolve only a representation of this observation in its authorized group."""
+    row = conn.execute("""
+        SELECT path,json_extract(context, '$.portable_sha256') FROM molecule_structures
+        WHERE group_id=? AND molecule_id=? AND id=?
+        AND json_extract(context, '$.portable')=1
+        AND (json_extract(context, '$.content_sha256') IS NULL OR
+             json_extract(context, '$.portable_sha256')=json_extract(context, '$.content_sha256'))
+    """, (group, molecule, identifier)).fetchone()
+    return row[0] if row and Path(row[0]).stem == row[1] else None
+
+
+def verified_coordinate(root, path, digest):
+    """A report cannot request another file by path or by hash alone."""
+    if not path or not SHA.fullmatch(digest):
+        return None
+    path = Path(path)
+    if path.suffix.lower() not in {".pdb", ".cif", ".mmcif", ".sdf"}:
+        return None
+    expected = Path(root).resolve() / "molecular_files" / digest[:2] / (digest + path.suffix)
+    if (path.absolute() != expected or path.resolve() != expected or not path.is_file()
+            or path.stat().st_size > MAX_MEMBER):
+        return None
+    data = path.read_bytes()
+    return data if sha(data) == digest else None
+
+
+class Report(dict):
+    """A local authorized binding is never taken from (or exported in) report JSON."""
+
+    def __init__(self, data, root, path):
+        super().__init__(data)
+        self.root, self.path = root, path
+
+    def coordinates(self, archive, name, digest):
+        if self.get("coordinate_storage") == "representation":
+            return verified_coordinate(self.root, self.path, digest)
+        return read(archive, name)
+
+
 def receipt(path):
     marker = path.with_suffix(".json")
     if marker.is_file() and path.is_file():

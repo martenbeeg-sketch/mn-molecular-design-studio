@@ -367,7 +367,14 @@ def install(app, current_user, admin_user):
         from .replication import Replica
         return Replica()
 
-    from mn_molecular_design_studio import analysis_sync, screening_sync
+    from mn_molecular_design_studio import analysis_sync, import_history_sync, screening_sync
+
+    @router.get("/node/peer/dataset-imports/{batch}/{kind}/{number}")
+    def peer_dataset_import(batch: str, kind: str, number: int, actor=Depends(node)):
+        data = call(import_history_sync.page, actor["id"], batch, kind, number)
+        if kind == "source":
+            return Response(data, media_type="application/octet-stream")
+        return data
 
     @router.get("/node/peer/settings-health")
     def peer_settings_health(actor=Depends(node)):
@@ -441,6 +448,7 @@ def install(app, current_user, admin_user):
             "reference_probes": store.reference_probes(),
             "replication_features": ["complex-review-annotation.v1", "entity-names.v1", "entity-properties.v1",
                                      OPENMM_PROTOCOL_FEATURE, result_history.LABEL_FEATURE, screening_sync.FEATURE, analysis_sync.FEATURE,
+                                     import_history_sync.FEATURE,
                                      *([shortlists.FEATURE] if config.load().get("share_molecular_database", True) else [])],
         }
 

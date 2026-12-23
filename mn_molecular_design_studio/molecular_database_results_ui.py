@@ -601,6 +601,7 @@ def render_run_database_actions(run_dir, user: dict, projects: list[dict]) -> No
 
 def _render_external_screening_results(run_path, user):
     """Preview external bulk tables without ingesting their molecular records."""
+    from . import import_size
     from mn_molecular_design_studio.bulk_screening_results import external_results, import_final_results
     try:
         result = external_results(run_path, user)
@@ -658,7 +659,9 @@ def _render_external_screening_results(run_path, user):
             help="Choose specific IDs from the ranked preview. The selection is saved separately from the automatic shortlist.",
         )
         st.caption("Only the top 100 ranked rows are shown here. Full scores, poses, and files remain available in Results.")
-        if st.button("Import selected compounds into Data Browser", key=key + "-import-selected", disabled=not selected_ids):
+        reviewed = selected_ids and import_size.review(key + "-exact", (user["id"], selected_ids),
+            lambda: import_size.ranked(run_path, user, 0, selected_ids), label="Review selected compounds")
+        if reviewed and st.button("Import selected compounds into Data Browser", key=key + "-import-selected"):
             try:
                 imported = import_final_results(run_path, user, 0, selected_compound_ids=selected_ids)
                 st.success(f"Selected {imported['imported_count']:,} compounds in Data Browser. Full results remain in Results.")
@@ -669,7 +672,9 @@ def _render_external_screening_results(run_path, user):
         count = int(st.number_input("Or import a reviewed top-ranked shortlist (0 = none)", min_value=0,
                                    max_value=1000, value=0, step=100, key=key + "-count"))
         st.caption("A positive count is an explicit choice to curate the top-ranked compounds. Repeating it reuses the same selection and preserves annotations.")
-        if st.button("Import final shortlist into Data Browser", key=key + "-import", disabled=count == 0):
+        reviewed = count and import_size.review(key + "-top", (user["id"], count),
+            lambda: import_size.ranked(run_path, user, count), label="Review final shortlist")
+        if reviewed and st.button("Import final shortlist into Data Browser", key=key + "-import"):
             try:
                 imported = import_final_results(run_path, user, count)
                 st.success(f"Final shortlist · {imported['imported_count']:,} compounds in Data Browser. Full results remain external.")

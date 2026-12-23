@@ -1002,6 +1002,11 @@ def render_datasets(user, projects, *, database=None, submit=None):
                 from . import dataset_handoff_ui
                 dataset_handoff_ui.buttons(database, user, projects, selected, whole_dataset=True)
         _organisation(database, user, projects, group, project_names, read_only)
+        if group.get("member_kinds", {}).get("small_molecule"):
+            from .dataset_coverage_ui import coverage_dialog
+            if st.button("Dataset coverage", icon=":material/fact_check:", key="datasets-coverage-" + selected,
+                         help="Check all compounds for input structures, docking poses, scores and saved reports."):
+                coverage_dialog(database, user, group)
         from .getting_started_ui import exercise_hint
         exercise_hint(user, projects, group)
         if st.session_state.get("practice-dataset") == selected:

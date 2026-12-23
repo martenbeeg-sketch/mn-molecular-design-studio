@@ -229,7 +229,9 @@ def archives(root, item, facts, local):
 
 
 def read_report(path, info):
-    pdb, pairs = (files.read(path, info[k]) for k in ("digest", "pairs"))
+    pdb = (info.coordinates(path, info["digest"], info["digest"])
+           if isinstance(info, files.Report) else files.read(path, info["digest"]))
+    pairs = files.read(path, info["pairs"])
     if not pdb or not pairs or files.sha(pdb) != info["digest"] or files.sha(pairs) != info["pairs"]:
         raise ValueError("The saved interaction report cannot be verified")
     return pdb.decode(), pairs.decode()
@@ -250,7 +252,7 @@ def evaluation_files(run, candidate):
     return identifier, info, pdb, pairs
 
 
-def retain_evaluation(root, run, candidate):
+def retain_evaluation(root, run, candidate, *, representation=None, expected=None):
     """Keep new native reports portable alongside their existing observation."""
     from .cluster import config
 
@@ -258,7 +260,16 @@ def retain_evaluation(root, run, candidate):
     if not bundle:
         return None
     identifier, info, pdb, pairs = bundle
-    files.write(files.location(root, config.identity(), identifier), [
-        (info["digest"], pdb, info["digest"]), (info["pairs"], pairs, info["pairs"]),
-        ("report.json", _encode(info), None)])
+    if expected and identifier != expected:
+        raise ValueError("The interaction report changed. Review the selection again.")
+    if files.receipt(files.location(root, config.identity(), identifier)):
+        return identifier
+    members = [(info["pairs"], pairs, info["pairs"])]
+    if files.verified_coordinate(root, representation, info["digest"]) == pdb:
+        identifier = files.key("shared-evaluation-v1", identifier)
+        info = dict(info, coordinate_storage="representation")
+    else:
+        members.append((info["digest"], pdb, info["digest"]))
+    members.append(("report.json", _encode(info), None))
+    files.write(files.location(root, config.identity(), identifier), members)
     return identifier

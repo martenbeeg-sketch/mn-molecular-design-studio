@@ -8,7 +8,7 @@ from . import analysis_files as files, auth
 def load(database, user, observation):
     with database.connection() as conn:
         row = conn.execute("""
-            SELECT o.context,o.run_id,o.group_id,g.project_id,g.owner_id
+            SELECT o.context,o.run_id,o.group_id,o.molecule_id,g.project_id,g.owner_id
             FROM molecule_observations o JOIN molecule_groups g ON o.group_id=g.id WHERE o.id=?
         """, (observation,)).fetchone()
     if not row or row["group_id"] not in database._visible_ids(user, scope="all", collection="all"):
@@ -34,14 +34,17 @@ def load(database, user, observation):
     for report in payload["reports"]:
         if report["matched"] and Path(report["coordinate"]).stem != ctx["structure_digest"]:
             raise ValueError("Conflicting pose identity")
-    return path, payload["reports"]
+    with database.connection() as conn:
+        stored = files.representation(conn, row["group_id"], row["molecule_id"], ctx.get("representation_id"))
+    return path, [files.Report(report, database.root, stored if report["matched"] else None)
+                  for report in payload["reports"]]
 
 
 def coordinate(path, report):
     name = report["coordinate"]
     if Path(name).suffix not in (".sdf", ".pdb", ".cif") or not files.SHA.fullmatch(Path(name).stem):
         raise ValueError("Invalid coordinate name")
-    data = files.read(path, name)
+    data = report.coordinates(path, name, Path(name).stem) if isinstance(report, files.Report) else files.read(path, name)
     if not data or files.sha(data) != Path(name).stem:
         raise ValueError("Unverified coordinates")
     return data

@@ -850,7 +850,12 @@ def sync_peer(peer, snapshot, jobs=None):
         if not page['more']:
             break
     replica.retry_conflicts()
-    from mn_molecular_design_studio import analysis_sync, screening_sync
+    from mn_molecular_design_studio import analysis_sync, import_history_sync, screening_sync
+    if share_molecular_database and import_history_sync.FEATURE in response.get("replication_features", []):
+        try:
+            import_history_sync.sync_peer(peer)
+        except Exception:
+            logging.getLogger(__name__).exception("Dataset import history sync failed for %s", peer.get("id"))
     if share_molecular_database and screening_sync.FEATURE in response.get("replication_features", []):
         try:
             screening_sync.sync_peer(peer)

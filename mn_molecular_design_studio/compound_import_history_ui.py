@@ -12,6 +12,9 @@ def render_import_history(database, user, group, *, prefix):
     from mn_molecular_design_studio.navigation import request_dataset_import
 
     batches = database.import_batches(user, group["id"])
+    if (not group.get("shared_reader") and
+            len(group.get("origin", {}).get("_replica_imports", {})) > len(batches)):
+        st.caption("Import history is waiting for verified files from the original workstation.")
     if not batches:
         return
     lookup = {row["id"]: row for row in batches}

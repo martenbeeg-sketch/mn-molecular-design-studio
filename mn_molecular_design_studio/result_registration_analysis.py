@@ -19,6 +19,9 @@ class Analysis:
     tool: str
     candidate: dict
     report: str
+    report_bytes: int = 0
+    coordinate_digest: str = ""
+    coordinate_bytes: int = 0
 
     @property
     def key(self):
@@ -135,6 +138,7 @@ def discover(plan, user):
             if not entry:
                 continue
             report = ""
+            bundle = None
             if tool == scope_reports.METHOD:
                 try:
                     bundle = scope_reports.evaluation_files(run, candidate)
@@ -144,6 +148,10 @@ def discover(plan, user):
                 if not report:
                     plan.unverified = True
             analysis = Analysis(entry.identity, run, tool, candidate, report)
+            if bundle:
+                analysis.report_bytes = len(bundle[3]) + len(_json(bundle[1]).encode())
+                analysis.coordinate_digest = bundle[1]["digest"]
+                analysis.coordinate_bytes = len(bundle[2])
             linked[analysis.key] = analysis
     return list(linked.values())
 
@@ -171,9 +179,14 @@ def attach(db, conn, plan, stamp):
                        candidate={"candidate_id": link.candidate["candidate_id"], "stage": "analysis",
                                   "source_tool": link.tool})
         if link.report:
-            if scope_reports.retain_evaluation(db.root, link.root, link.candidate) != link.report:
+            from . import analysis_files as files
+
+            stored = files.representation(conn, plan.group_id, original["molecule_id"], source["representation_id"])
+            report = scope_reports.retain_evaluation(db.root, link.root, link.candidate,
+                                                     representation=stored, expected=link.report)
+            if not report:
                 raise ValueError("The interaction report changed. Review the selection again.")
-            context["native_report"] = link.report
+            context["native_report"] = report
         db.add_observation(plan.group_id, original["molecule_id"], link.tool, link.root.name, link.candidate["metrics"],
                            context=context, source_key=record + ":analysis:" + link.key, created_at=stamp)
 
@@ -184,12 +197,13 @@ def contact_report(database, user, observation):
     from .cluster import config
 
     with database.connection() as conn:
-        row = conn.execute("SELECT group_id,context FROM molecule_observations WHERE id=? AND namespace=?",
+        row = conn.execute("SELECT group_id,molecule_id,context FROM molecule_observations WHERE id=? AND namespace=?",
                            (observation, scope_reports.METHOD)).fetchone()
         if not row:
             return None
         database._group(conn, row["group_id"], user)
         context = json.loads(row["context"])
+        stored = files.representation(conn, row["group_id"], row["molecule_id"], context.get("representation_id"))
     identifier = context.get("native_report")
     if not identifier:
         return None
@@ -197,5 +211,5 @@ def contact_report(database, user, observation):
     info = json.loads(files.read(path, "report.json") or "{}")
     if not info or info.get("digest") != context.get("structure_digest"):
         raise ValueError("The original report could not be verified.")
-    pdb, pairs = scope_reports.read_report(path, info)
+    pdb, pairs = scope_reports.read_report(path, files.Report(info, database.root, stored))
     return pdb, pairs, info

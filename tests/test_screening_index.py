@@ -457,6 +457,10 @@ def test_linked_selection_limits_stored_scope_on_registration_refresh_and_replic
     (earlier / "artifacts/pipeline_inputs/compounds/set.json").unlink()
     analysis = index.source(earlier, database.root)
     final = index.source(_campaign(), database.root)
+    from mn_molecular_design_studio import import_size
+    preview = import_size.campaigns([analysis, final])
+    assert preview.rows == 6 and preview.metadata > 0 and preview.unmeasured == 2
+    assert not final.index.exists() and not analysis.index.exists()
     screening_registration.register(USER, final, [analysis])
     assert index.summary(analysis)["source_rows"] == 4
     assert index.summary(analysis)["expected"] == 2

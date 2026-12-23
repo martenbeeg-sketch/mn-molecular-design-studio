@@ -26,7 +26,7 @@ def _message(exc):
 
 
 @st.dialog("Save to Data Browser", width="large")
-def _dialog(plan, title, labels, evaluation):
+def _dialog(plan, title, labels, evaluation, estimate):
     user = st.session_state.get("_molecular_database_user") or {}
     n = len(plan.entries)
     unique = len({entry.molecule for entry in plan.entries})
@@ -64,6 +64,9 @@ def _dialog(plan, title, labels, evaluation):
             st.dataframe([{"Record": names[a.source], "Analysis": tool_label(a.tool), "Run": a.root.name,
                            "Included": "Measurements and contact map" if a.report else "Measurements"}
                           for a in plan.analyses], hide_index=True, width="stretch")
+    if not plan.exists or add:
+        from . import import_size
+        import_size.show(estimate, analyses=add)
     if plan.exists:
         st.info("This exact selection is already in the Data Browser.")
         if add and st.button("Add analyses to saved collection", type="primary"):
@@ -148,10 +151,12 @@ def action(panel, source, order, labels, key, *, title="Selected record", snapsh
         try:
             with st.spinner("Checking identities, files and existing records…"):
                 plan = registration.preview(source.subset(order), user)
+                from . import import_size
+                estimate = import_size.selection(plan)
         except (ValueError, OSError, sqlite3.Error) as exc:
             _message(exc)
         else:
-            _dialog(plan, title, [labels[i] for i in order], _details(snapshots, title))
+            _dialog(plan, title, [labels[i] for i in order], _details(snapshots, title), estimate)
 
 
 def saved_contacts(database, user, analysis):

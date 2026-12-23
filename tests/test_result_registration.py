@@ -101,12 +101,17 @@ def test_exact_docking_rows_keep_one_receptor_and_both_poses(database):
     (folder / "compounds.tsv").write_text("compound_id\tsmiles\na\tCCO\nb\tCC\n")
     scores = run / "artifacts/docking_scores.csv"
     scores.write_text("compound_id,pose_path,pose_rank,best_score_kcal_mol\na,a.pdbqt,1,-9\nb,,,\na,c.pdbqt,2,-7\n")
-    for name in ("a", "c"):
-        (run / (name + ".pdbqt")).write_text(f"REMARK pose {name}\n")
+    (run / "a.pdbqt").write_text("REMARK pose a\n")
+    (run / "c.pdbqt").write_text("MODEL 1\nREMARK pose a\nENDMDL\nMODEL 2\nREMARK pose c\nENDMDL\n")
     with scores.open() as stream:
         rows = docking.pose_rows(stream, lambda raw: docking.local_pose(run, raw))
     source = reg.Source(run, "pose", rows)
     plan = reg.preview(source, A, database=database)
+    from mn_molecular_design_studio import import_size
+    preview = import_size.selection(plan)
+    assert preview.extra_models == 1
+    assert preview.coordinates == receptor.stat().st_size + (run / "a.pdbqt").stat().st_size + len(
+        "MODEL 2\nREMARK pose c\nENDMDL\n")
     group = reg.save(plan, A, "Docked", database=database)
     with database.connection() as conn:
         poses = [json.loads(row[0]) for row in conn.execute(
@@ -115,6 +120,14 @@ def test_exact_docking_rows_keep_one_receptor_and_both_poses(database):
         assert {p["score_row_index"] for p in poses} == {0, 2}
         assert len({p["target_structure_id"] for p in poses}) == 1
         assert len({p["pose_id"] for p in poses}) == 2
+        path, ctx = conn.execute("SELECT path,context FROM molecule_structures WHERE group_id=? "
+                                 "AND json_extract(context,'$.selected_model')=2", (group,)).fetchone()
+        assert Path(path).read_text() == "MODEL 2\nREMARK pose c\nENDMDL\n"
+        assert json.loads(ctx)["pose_identity"]["structure_digest"] == Path(path).stem
+        origin = json.loads(conn.execute("SELECT provenance FROM molecule_sources WHERE group_id=? "
+            "AND json_extract(provenance,'$.selected_model')=2", (group,)).fetchone()[0])
+        assert origin["pose_digest"] == Path(path).stem == origin["structure_digest"]
+        assert origin["source_pose_sha256"] == reg.ingest._file_sha256(run / "c.pdbqt")
     reviewed = reg.preview(source.subset([1]), A, database=database)
     receptor.write_text(receptor.read_text() + "REMARK changed\n")
     with pytest.raises(ValueError, match="changed"):
@@ -176,6 +189,9 @@ def test_add_verified_followup_later_without_duplicating_the_original(database, 
     _followup(database, models, label="wrong-digest", sha="d" * 64)
     plan = reg.preview(selected, A, database=database)
     assert plan.exists and [a.root.name for a in plan.analyses] == ["qc"]
+    from mn_molecular_design_studio import import_size
+    estimate = import_size.selection(plan)
+    assert estimate.coordinates == 0 and estimate.reports > 0
     assert not reg.preview(models.subset([1]), A, database=database).analyses
     reg.save(plan, A, "", database=database, include_analyses=True)
     again = reg.preview(selected, A, database=database)

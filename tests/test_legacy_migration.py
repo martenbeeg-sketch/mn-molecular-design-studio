@@ -235,6 +235,14 @@ def test_best_structure_selection_preserves_each_legacy_attempt(tmp_path):
 
     assert _best_docking_pose_indices(rows, pose_paths) == {1, 3}
 
+    # A triplicate keeps exactly one top-ranked pose from each replicate.
+    # Same-numbered repeats on another prepared receptor are independent.
+    triplicates = [dict(compound_id="A", legacy_run_id=attempt, replicate=str(rep),
+                        pose_rank=str(rank), best_score_kcal_mol=str(score))
+                   for attempt in ("first", "second") for rep in (1, 2, 3)
+                   for rank, score in ((2, -9), (1, -8))]
+    assert _best_docking_pose_indices(triplicates, pose_paths * 3) == {1, 3, 5, 7, 9, 11}
+
     predictions = [
         {"candidate_id": "a1", "metrics": {"confidence_score": 0.7},
          "raw_metadata": {"legacy_run_id": "attempt-a", "source_compound_id": "A"}},

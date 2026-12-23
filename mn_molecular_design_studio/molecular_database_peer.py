@@ -485,6 +485,7 @@ def _database_signature(database, replica):
         "path": str(database.path),
         "local_revision": int(row["local_revision"] if row else 0),
         "replica_epoch": replica.epoch,
+        "import_history": 1,
     }
 
 
@@ -515,8 +516,13 @@ def capture(replica, *, database=None, node_id=None):
             )
         groups = connection.execute("SELECT * FROM molecule_groups").fetchall()
         local_groups = [row for row in groups if not json.loads(row["origin"]).get("_replica_node")]
+        from . import import_history_sync
         for group in local_groups:
-            values["molecule_group:" + node_id + ":" + group["id"]] = ("molecule_group", {"node_id": node_id, "group": dict(group)})
+            payload = {"node_id": node_id, "group": dict(group)}
+            history = import_history_sync.manifest(connection, group["id"])
+            if history:
+                payload["import_history"] = history
+            values["molecule_group:" + node_id + ":" + group["id"]] = ("molecule_group", payload)
             members = connection.execute("SELECT * FROM molecule_members WHERE group_id=?", (group["id"],)).fetchall()
             for member in members:
                 molecule = connection.execute("SELECT * FROM molecules WHERE id=?", (member["molecule_id"],)).fetchone()
@@ -732,7 +738,7 @@ def apply_record(kind, key, value, author, *, database=None, connection=None):
             if value is None:
                 if not _owned_group(connection, group_id, author, original_group):
                     return
-                for table in ("molecule_sources", "molecule_structures", "molecule_observations", "molecule_members"):
+                for table in ("molecule_import_batches", "molecule_sources", "molecule_structures", "molecule_observations", "molecule_members"):
                     connection.execute(f"DELETE FROM {table} WHERE group_id=?", (group_id,))
                 connection.execute("DELETE FROM molecule_groups WHERE id=?", (group_id,))
                 return
@@ -757,6 +763,8 @@ def apply_record(kind, key, value, author, *, database=None, connection=None):
                 from mn_molecular_design_studio.dataset_access import without_deleted_projects
                 raw_origin = without_deleted_projects(connection, raw_origin)
             origin = {**raw_origin, "_replica_node": author, "_replica_group": original_group}
+            origin.pop("_replica_imports", None)
+            prior = {}
             exists = _owned_group(connection, group_id, author, original_group)
             if exists:
                 existing_group = connection.execute("SELECT owner_id,origin FROM molecule_groups WHERE id=?", (group_id,)).fetchone()
@@ -765,6 +773,12 @@ def apply_record(kind, key, value, author, *, database=None, connection=None):
                     raise PermissionError("Peer synchronization cannot transfer a molecular group to another owner.")
                 if _object_json(existing_group["origin"], "existing group origin").get("project_deleted"):
                     return
+                prior = json.loads(existing_group["origin"]).get("_replica_imports", {})
+            from . import import_history_sync
+            history = value.get("import_history", {})
+            import_history_sync.reconcile(connection, group_id, prior, history)
+            if history:
+                origin["_replica_imports"] = history
             connection.execute("INSERT INTO molecule_groups VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,project_id=excluded.project_id,import_method=excluded.import_method,origin=excluded.origin,schema_json=excluded.schema_json,updated_at=excluded.updated_at",
                 (group_id, str(group["name"]).strip()[:250], str(group["owner_id"]), project_id, import_method, _json(origin), _json(schema), group["created_at"], group["updated_at"]))
             _reconcile_owner_qualified_observations(connection)
@@ -928,12 +942,17 @@ def _removal_records(database, group_id, selected):
     """Publish only the authoritative group policy and selected tombstones."""
     from mn_molecular_design_studio.cluster import config
     from mn_molecular_design_studio.cluster.replication import Replica
+    from . import import_history_sync
     node_id = config.identity()
     with database.connection() as connection:
         group = dict(connection.execute("SELECT * FROM molecule_groups WHERE id=?", (group_id,)).fetchone())
+        history = import_history_sync.manifest(connection, group_id)
     if json.loads(group["origin"]).get("_replica_node"):
         raise PermissionError("A replica cannot publish source membership changes.")
-    values = [("molecule_group:" + node_id + ":" + group_id, "molecule_group", {"node_id": node_id, "group": group})]
+    payload = {"node_id": node_id, "group": group}
+    if history:
+        payload["import_history"] = history
+    values = [("molecule_group:" + node_id + ":" + group_id, "molecule_group", payload)]
     values.extend((f"molecule_entry:{node_id}:{group_id}:{mid}", "molecule_entry", None) for mid in selected)
     replica, records = Replica(), []
     with replica.db() as connection:

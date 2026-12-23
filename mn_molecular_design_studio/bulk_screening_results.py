@@ -215,6 +215,10 @@ def publish_final_selection(run_dir, user, limit, *, database=None, selected_com
                   "screening_library_id": history.get("screening_library_id"), "source_node": socket.gethostname(),
                   "explicit_selection": bool(explicit_selection)}
         records = _validated_records(run_dir, rows)
+        from .docking_storage import selected_file
+
+        for row, _, _, record in records:
+            record["files"] = [selected_file(item, row)[0] for item in record["files"]]
         database = database or MolecularDatabase()
         from mn_molecular_design_studio.bound_docking import screening_receptor, register_receptor
         receptor = screening_receptor(run_dir, target)
@@ -251,6 +255,10 @@ def publish_final_selection(run_dir, user, limit, *, database=None, selected_com
                            "primary_ranking_metric": field, "ranking_direction": direction,
                            **target_context, "representation_id": representation, "settings": docking,
                            "best_round": row.get("best_round"), "first_round": row.get("first_round")}
+                if files:
+                    context.update(structure_digest=files[0]["portable_sha256"])
+                    context.update({k: files[0][k] for k in ("source_pose_sha256", "selected_model",
+                                                             "source_model_count") if k in files[0]})
                 observation_id = _id("score-", source_key)
                 if explicit_selection:
                     # Suppress only the matching owner-qualified automatic
