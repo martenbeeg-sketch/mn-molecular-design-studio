@@ -769,3 +769,12 @@ def test_structure_version_switch_preserves_exact_source_and_labels_in_pickers(d
     next(item for item in app.selectbox if item.label == "Structure version").set_value(source).run()
     assert not app.exception and any(item.proto.id.endswith(source) for item in app.get("download_button"))
     assert view.structure_file(USER, source).read_bytes() == data
+
+
+def test_coverage_opens_on_compound_dataset(database, monkeypatch):
+    imported = _library(database, origin=datasets.input_origin(USER, []))
+    app = _app(database, monkeypatch, inputs=True, state={"datasets-selected": imported["group_id"]})
+    app.button(key="datasets-coverage-" + imported["group_id"]).click().run()
+    assert not app.exception
+    assert any("No accessible docking records" in item.value for item in app.caption)
+    assert any(item.label == "With poses" and item.value == "0 / 2" for item in app.metric)
