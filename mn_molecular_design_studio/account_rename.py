@@ -5,6 +5,7 @@ from mn_molecular_design_studio import auth
 
 
 def rename_user(user_id: str, username: str, *, expected_username: str, actor: dict) -> str:
+    auth.workshop.local_only()
     auth._require_admin_actor(actor)
     if auth.is_development_mode():
         raise PermissionError("Use a production administrator account to rename users.")
