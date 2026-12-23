@@ -191,7 +191,60 @@ def show_readiness(check):
             st.warning(str(warning))
 
 
-def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_id, search_jobs, basic=False):
+def _setup_inputs(prefix, graph, review, rows, open_editor):
+    """Offer the actual source editors, including inputs embedded in the first tool."""
+    incoming = {edge["target"] for edge in graph["edges"] if not edge.get("loop_back")}
+    sources = [n for n in graph["nodes"] if n["id"] not in incoming and n["data"].get("enabled", True)]
+    labels = {n["id"]: n["data"]["label"] for n in graph["nodes"]}
+    by_id = {row.node_id: row for row in rows}
+    screen = {key: detail for _, key, detail, _ in review.screening}
+    with st.container(border=True, gap="small"):
+        st.subheader("Inputs", anchor=False)
+        for node in sources:
+            key, data = node["id"], node["data"]
+            row = by_id.get(key)
+            step = review.steps.get(key, {})
+            selected = row.selection if row else None
+            detail = screen.get(key) or " ".join(step.get("issues", []))
+            if data["kind"] == "sequence_set_input" and not data["params"]["sequences"].strip():
+                detail = "Select one or more protein sequences from Datasets."
+            elif data["kind"] == "compound_set_input" and not data["params"]["compound_set_file"]:
+                detail = "Select saved compounds or a collection from Datasets."
+            elif data["kind"] == "structure_set_input" and not data["params"]["structure_paths"]:
+                detail = "Select one or more structures from Datasets."
+            elif data["kind"] == "target" and not data["params"]["target_pdb"] and data["params"]["target_input"] == "structure":
+                detail = "Select a structure from Datasets. Connected steps share this target."
+            if not detail and selected:
+                detail = selected.summary
+                if selected.labels:
+                    detail += " · " + " · ".join(selected.labels[:3])
+                    if len(selected.labels) > 3:
+                        detail += f" · +{len(selected.labels) - 3} more"
+            title, value, action = st.columns([1.2, 2.7, 1.3], vertical_alignment="center")
+            title.text(data["label"])
+            value.text(detail or "Review the inputs in this step.")
+            label = {
+                "target": "Choose structure", "structure_set_input": "Choose structures",
+                "sequence_set_input": "Choose sequences", "compound_set_input": "Choose compounds",
+                "md_source": "Choose MD results", "run_source": "Choose results",
+                "docked_pose_source": "Choose results", "active_target": "Choose receptor",
+            }.get(data["kind"], "Configure input")
+            action.button(label, key=prefix + "-setup-input-" + key, width="stretch",
+                          on_click=open_editor, args=(prefix, key))
+        for key, step in review.steps.items():
+            if key in incoming and step["issues"]:
+                title, value, action = st.columns([1.2, 2.7, 1.3], vertical_alignment="center")
+                title.text(labels[key])
+                value.text(" ".join(step["issues"]))
+                action.button("Edit step", key=prefix + "-setup-fix-" + key, width="stretch",
+                              on_click=open_editor, args=(prefix, key))
+        for issue in review.issues:
+            if issue.node_id not in review.steps:
+                st.info(issue.message)
+
+
+def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_id, search_jobs, basic=False,
+                setup=False):
     def plain(text):
         # File, step and item names are text, even when they contain Markdown syntax.
         return re.sub(r"([\\\[\]<>*_~\x60$])", r"\\\1", text)
@@ -212,18 +265,23 @@ def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_
             caption(" · ".join(selection.labels[start:start + limit]))
 
     rows = execution_rows(review, read_path=dataset_structure_input.readable_input_path, names=graph_structure_names(graph, project_id))
+    if setup:
+        _setup_inputs(prefix, graph, review, rows, open_editor)
     if not rows:
-        st.subheader("Review pipeline", anchor=False)
+        if setup:
+            st.info("Open the canvas to finish connecting steps before estimating the work.")
+        else:
+            st.subheader("Review pipeline", anchor=False)
         return ""
-    reuse_labels, reuse_summary = reuse_plan(rows, graph, reuse=reuse, owner_id=owner_id,
-                                            project_id=project_id, search_jobs=search_jobs)
+    reuse_labels, reuse_summary = ({}, "") if setup else reuse_plan(
+        rows, graph, reuse=reuse, owner_id=owner_id, project_id=project_id, search_jobs=search_jobs)
     from .calculation_ui import pipeline_review
     by_id = {row.node_id: row for row in rows}
     main = [row for row in rows if row.main]
     with st.container(horizontal=True, vertical_alignment="center"):
-        st.subheader("Review pipeline", anchor=False, width="content")
+        st.subheader("Methods and batches" if setup else "Review pipeline", anchor=False, width="content")
         st.caption(overview(rows))
-        if not review.ready:
+        if not review.ready and not setup:
             guidance, color = review.guidance
             st.badge(guidance, color=color)
         if main and len(main) < len(rows):
@@ -231,9 +289,12 @@ def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_
                                  help="Include input sources, routing, screening rounds and Results.")
             if not show_all:
                 rows = main
-    pipeline_review(list(by_id.values()), local=any(
-        r.data["kind"] == "docked_pose_source" and r.data.get("enabled", True) for r in by_id.values()))
-    if basic:
+    if setup:
+        st.caption("Open a row to check its connected inputs and edit the tool settings.")
+    else:
+        pipeline_review(list(by_id.values()), local=any(
+            r.data["kind"] == "docked_pose_source" and r.data.get("enabled", True) for r in by_id.values()))
+    if basic and not setup:
         st.caption("Open a row to check its inputs and change tool settings. Check readiness verifies inputs without starting jobs.")
     scheduler_key = f"{prefix}-{graph['id']}-scheduled-step"
     screening = {key: (label, detail) for label, key, detail, missing in review.screening if not missing}
@@ -294,7 +355,10 @@ def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_
                     elif not (row.resources or row.settings or scheduler or native):
                         st.caption("Uses the connected inputs and saved configuration.")
                 with st.container(horizontal=True):
-                    if node_id in screening and not step["issues"]:
+                    if setup:
+                        st.button("Edit step", key=prefix + "-setup-edit-" + node_id,
+                                  on_click=open_editor, args=(prefix, node_id))
+                    elif node_id in screening and not step["issues"]:
                         st.button("Configure", key=prefix + "-run-input-" + node_id,
                                   on_click=open_editor, args=(prefix, node_id))
                     elif native and enabled and not basic:

@@ -73,12 +73,12 @@ def _work(node_id, data, step, selection, facts, forecast, nodes, policy, inheri
         source = nodes[sources[0]]["label"]
     if step["status"] in {"Disabled", "Reusing results"}:
         return "—", "—", "Disabled" if step["status"] == "Disabled" else "Reuse saved run", ""
+    batch = _batch(step, data, policy, inherited)
     if step["issues"]:
-        return selection.summary if selection else source, "—", step["status"], ""
+        return selection.summary if selection else source, batch, step["status"], ""
     if selection and selection.unavailable:
         return source, "—", "Preview unavailable", ""
     card = facts.get(node_id, {})
-    batch = _batch(step, data, policy, inherited)
     if kind == "active_docking":
         seeds = _sources(step, "seed")
         size = params.get("worker_batch_size")

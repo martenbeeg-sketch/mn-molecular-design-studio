@@ -493,7 +493,9 @@ def _render_node_input(selected, owner_id, project_id, search_jobs, prefix, grap
             source = TargetSource(file.path, Path(file.name).stem, owner_id,
                                   molecule_id=file.molecule_id, structure_id=file.structure_id)
         else:
-            source = TargetSource(path=path, name=path.stem if path else "", owner_id=owner_id,
+            from .pipeline_saved_inputs import structure_names
+            names = structure_names([path], project_id)
+            source = TargetSource(path=path, name=names.get(str(path), path.stem) if path else "", owner_id=owner_id,
                                   molecule_id=params.get("target_source_molecule_id", ""),
                                   structure_id=params.get("target_source_structure_id", ""))
         if source.path:
@@ -1323,7 +1325,7 @@ def _advanced_scheduling(graph, resource_key, source_types, edits_key, settings)
     return resources_ready
 
 
-def _show_pipeline_resources(prefix, owner_id, project_id, submit_api, *, level=ADVANCED):
+def _show_pipeline_resources(prefix, owner_id, project_id, submit_api, *, level=ADVANCED, stage_edits=False):
     """Canvas toolbar dialog for shared scheduler and workstation defaults."""
     edits_key = prefix + "-pending-step-batches"
     if not st.session_state.get(prefix + "-resources-open"):
@@ -1385,7 +1387,7 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api, *, level=
         if apply_col.button("Apply pipeline settings", key=resource_key + "-resources-apply", type="primary", disabled=not resources_ready, width="stretch"):
             try:
                 normalized = clean_graph(graph)
-                if project_id:
+                if project_id and not stage_edits:
                     _save_draft(prefix, project_id, normalized, submit_api)
                 previous = st.session_state[state_key]
                 before = {node["id"]: node["data"] for node in previous["nodes"]}
@@ -1397,7 +1399,7 @@ def _show_pipeline_resources(prefix, owner_id, project_id, submit_api, *, level=
                     }
                 st.session_state[state_key] = normalized
                 close_settings()
-                if not project_id:
+                if not project_id and not stage_edits:
                     st.info("Select a project to save these pipeline settings.")
                 st.rerun()
             except (ValueError, OSError, TypeError, KeyError) as exc:
@@ -1753,6 +1755,57 @@ def start_new_pipeline(prefix):
     st.session_state[prefix + "-guided-open"] = graph["id"]
 
 
+def _start_template_setup(project_id, graph, *, key=None, restore=False):
+    # Use the same handoff as Datasets and My Results. A draft with unsaved
+    # edits must be dealt with before replacing its canvas.
+    st.session_state["pipeline-pending-draft"] = {
+        "project_id": project_id, "graph": template_draft(graph), "template_setup": True,
+        "template_key": key, "restore": restore,
+    }
+
+
+def _render_template_setup(prefix, project_id, graph, owner_id, level):
+    from .pipeline_run_preview import review_pipeline
+    from .pipeline_run_review_ui import show_review
+    from .pipeline_templates_ui import show_diagram
+
+    with controls_ui.header("template-setup-heading"):
+        st.subheader("Set up your pipeline", anchor=False, width="content")
+        if st.button("Back to templates", icon=":material/arrow_back:", key=prefix + "-setup-cancel",
+                     help="Discard this setup and return to the gallery."):
+            _close_node_editor(prefix)
+            for suffix in ("-graph", "-draft-base", "-resources-open", "-settings-update", "-form-history"):
+                st.session_state.pop(prefix + suffix, None)
+            st.session_state[prefix + "-view"] = "library"
+            st.session_state[prefix + "-library-next-section"] = "Templates"
+            st.rerun()
+    if not project_id:
+        st.session_state["pipeline-setup-awaiting-project"] = graph["id"]
+        st.info("Choose a project above to see its datasets and results. You can also explore the canvas without a project.")
+    name_col, preview = st.columns(2, vertical_alignment="center")
+    name = name_col.text_input("Pipeline name", graph["name"], key=prefix + "-setup-name-" + graph["id"],
+                               max_chars=160).strip()
+    if name:
+        graph["name"] = name
+    with preview:
+        show_diagram(graph)
+    review = review_pipeline(graph)
+    show_review(prefix, project_id, graph, review, _open_node_editor, reuse=False, owner_id=owner_id,
+                search_jobs=None, basic=level == BASIC, setup=True)
+    with st.container(horizontal=True, vertical_alignment="center"):
+        if controls_ui.primary("Open canvas", prefix + "-setup-open", "account_tree", disabled=not name):
+            restore = st.session_state.get(prefix + "-restore-viewport", False)
+            if key := st.session_state.pop(prefix + "-setup-template", None):
+                st.session_state[prefix + "-last-template"] = key
+            _activate_graph(prefix, graph)
+            st.session_state[prefix + "-restore-viewport"] = restore
+            st.rerun()
+        if level != BASIC:
+            st.button("Batch sizes and resources", icon=":material/tune:", key=prefix + "-setup-resources",
+                      on_click=st.session_state.update, args=({prefix + "-resources-open": True},))
+        st.caption("You can finish on the canvas. Only Run submits jobs.")
+
+
 def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived, trashed,
                              submit_api, search_jobs, search_cluster_runs, *, can_edit_templates=False, database_user=None, preset=None):
     with st.container(key="pipeline-library"):
@@ -1813,6 +1866,8 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
         if section == "Templates":
             from .pipeline_templates_ui import gallery
 
+            if not project_id:
+                st.info("Choose a project above to see saved work, or preview a template first.")
             with controls_ui.header("pipeline-template-heading"):
                 st.subheader("What would you like to do?", anchor=False, width="content")
                 if st.button("Start from inputs", icon=":material/database:", key=prefix + "-from-inputs"):
@@ -1821,7 +1876,7 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
                 with st.container(border=True):
                     draft = _guided_saved_inputs(prefix + "-library-inputs", preset)
                     if draft:
-                        _activate_graph(prefix, template_draft(draft))
+                        _start_template_setup(project_id, draft)
                         st.session_state.pop(prefix + "-choose-inputs", None)
                         st.rerun()
             choice = gallery(prefix, owner_id, project_id, preset)
@@ -1831,8 +1886,7 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
                     if action == "preview":
                         _open_template_view(item.key, prefix, project_id, preset=preset)
                     else:
-                        _activate_graph(prefix, template_draft(item.graph))
-                        st.session_state[prefix + "-last-template"] = item.key
+                        _start_template_setup(project_id, item.graph, key=item.key)
                     st.rerun()
                 except (ValueError, RuntimeError, OSError, LookupError) as exc:
                     st.error(str(exc))
@@ -2201,6 +2255,19 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
             st.caption("No saved pipelines in this project.")
         return
     pending = st.session_state.get("pipeline-pending-draft")
+    unassigned = "visual-pipeline-unassigned"
+    setup_id = st.session_state.pop("pipeline-setup-awaiting-project", None) if project_id else None
+    if (not opened_template and project_id and not pending and not opening_link
+            and st.session_state.get(unassigned + "-view") == "template-setup"
+            and setup_id and st.session_state.get(unassigned + "-graph", {}).get("id") == setup_id):
+        # A first project choice belongs to the in-progress setup. Never
+        # transfer selected project inputs between two assigned projects.
+        pending = st.session_state["pipeline-pending-draft"] = {
+            "project_id": project_id, "graph": st.session_state[unassigned + "-graph"],
+            "template_setup": True, "from_unassigned": True,
+            "template_key": st.session_state.get(unassigned + "-setup-template"),
+            "restore": st.session_state.get(unassigned + "-restore-viewport", False),
+        }
     incoming = not opened_template and pending and pending["project_id"] == project_id
     if not opened_template and opening_link and not incoming:
         st.session_state[request_key] = requested_pipeline
@@ -2223,6 +2290,14 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
             return
         _activate_graph(prefix, pending["graph"])
         st.session_state.pop("pipeline-pending-draft", None)
+        if pending.get("template_setup"):
+            st.session_state[prefix + "-view"] = "template-setup"
+            st.session_state[prefix + "-restore-viewport"] = pending["restore"]
+            st.session_state[prefix + "-setup-template"] = pending.get("template_key")
+            if pending.get("from_unassigned"):
+                _close_node_editor(unassigned)
+                st.session_state.pop(unassigned + "-graph", None)
+                st.session_state[unassigned + "-view"] = "library"
         if pending.get("md_record"):
             source_node = next(node for node in pending["graph"]["nodes"] if node["data"]["kind"] == "md_source")
             _open_node_editor(prefix, source_node["id"])
@@ -2245,6 +2320,8 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
         migrated_graph = upgrade_benchmark_refold_selection(migrate_template_graph(current_graph))
         if migrated_graph is not current_graph:
             _activate_graph(prefix, migrated_graph, _draft_revision(prefix, current_graph))
+            if view == "template-setup":
+                st.session_state[view_key] = view
 
     graph = st.session_state[state_key]
     saved_draft = next((item for item in definitions if item["graph"]["id"] == graph["id"]), None)
@@ -2261,11 +2338,15 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
         return
     revision = _draft_revision(prefix, graph)
     _sync_draft_link(prefix, project_id, graph["id"] if revision else None)
-    if view == "run-setup":
-        _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available, owner_id, search_jobs, level=level)
-        _show_pipeline_resources(prefix, owner_id, project_id, submit_api, level=level)
+    if view in {"template-setup", "run-setup"}:
+        setup = view == "template-setup"
+        if setup:
+            _render_template_setup(prefix, project_id, graph, owner_id, level)
+        else:
+            _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available, owner_id, search_jobs, level=level)
+        _show_pipeline_resources(prefix, owner_id, project_id, submit_api, level=level, stage_edits=setup)
         _show_node_editor(prefix, preset=preset, owner_id=owner_id, project_id=project_id, submit_api=submit_api,
-                          search_jobs=search_jobs, library_catalog_available=library_catalog_available, database_user=database_user,
+                          search_jobs=search_jobs, stage_edits=setup, library_catalog_available=library_catalog_available, database_user=database_user,
                           search_cluster_runs=search_cluster_runs)
         return
     if st.session_state.get(prefix + "-draft-conflict") == graph["id"]:
@@ -2460,11 +2541,8 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                                 opened_template["return_project"] or ""
                             )
                             if action_type == "use_template":
-                                _activate_graph(destination, template_draft(graph))
-                                st.session_state[destination + "-last-template"] = opened_template["id"]
-                                st.session_state[destination + "-restore-viewport"] = (
-                                    can_edit_templates or st.session_state.get(prefix + "-restore-viewport", False)
-                                )
+                                _start_template_setup(opened_template["return_project"], graph, key=opened_template["id"],
+                                                      restore=can_edit_templates or st.session_state.get(prefix + "-restore-viewport", False))
                             else:
                                 st.session_state[destination + "-view"] = "library"
                                 st.session_state[destination + "-library-next-section"] = "Templates"

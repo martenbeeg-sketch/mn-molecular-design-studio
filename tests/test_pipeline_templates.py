@@ -139,3 +139,109 @@ def test_new_project_starts_in_templates_and_can_recover_from_empty_search(monke
     assert not app.exception
     assert prefix + "-graph" not in app.session_state
     assert app.session_state["visual-pipeline-shared-template-open"]["id"] == "protein_design_redesign"
+
+
+def test_setup_can_edit_independent_batches_without_saving_or_submitting(monkeypatch):
+    from mn_molecular_design_studio import candidate_execution
+
+    app = library_app(monkeypatch)
+    prefix = "visual-pipeline-test"
+    app.button(key=prefix + "-template-use-protein_design").click().run()
+    assert not app.exception
+    assert app.session_state[prefix + "-view"] == "template-setup"
+    assert not any(b.label in {"Run", "Submit run", "Check readiness"} for b in app.button)
+    original = copy.deepcopy(app.session_state[prefix + "-graph"])
+    source, _, seq, predict, _ = original["nodes"]
+    assert app.button(key=prefix + "-setup-input-" + source["id"]).label == "Choose structure"
+    key = prefix + "-" + original["id"]
+    app.text_input(key=prefix + "-setup-name-" + original["id"]).set_value("My new draft").run()
+    app.button(key=prefix + "-setup-resources").click().run()
+    assert not app.exception
+    for node, size in [(seq, 10000), (predict, 50)]:
+        app.number_input(key=f"{key}-{node['id']}-scheduler-size").set_value(size).run()
+    app.button(key=key + "-resources-apply").click().run()
+    assert not app.exception and app.session_state[prefix + "-view"] == "template-setup"
+    assert not graphs.list_definitions("owner", "test")
+    app.button(key=prefix + "-setup-open").click().run()
+    assert not app.exception and app.session_state[prefix + "-view"] == "editor"
+    draft = app.session_state[prefix + "-graph"]
+    assert draft["edges"] == original["edges"] and draft["name"] == "My new draft"
+    assert [candidate_execution.node_policy(draft, node["data"])["batch_size"]
+            for node in draft["nodes"][2:4]] == [10000, 50]
+    assert graphs.get_shared_pipeline_template("protein_design")["graph"]["nodes"] == original["nodes"]
+
+
+def test_setup_cancel_and_input_first_keep_graphs_independent(monkeypatch):
+    app = library_app(monkeypatch)
+    prefix = "visual-pipeline-test"
+    app.button(key=prefix + "-template-use-md_analysis").click().run()
+    old = app.session_state[prefix + "-graph"]
+    app.button(key=prefix + "-setup-cancel").click().run()
+    assert not app.exception and prefix + "-graph" not in app.session_state
+    app.button(key=prefix + "-from-inputs").click().run()
+    route = prefix + "-library-inputs"
+    app.selectbox(key=route + "-source").select("pairs").run()
+    app.selectbox(key=route + "-method-pairs").select("boltz2").run()
+    app.button(key=route + "-start").click().run()
+    assert not app.exception
+    draft = app.session_state[prefix + "-graph"]
+    assert draft["id"] != old["id"] and len(draft["edges"]) == 4
+    assert [b.label for b in app.button if b.key and "-setup-input-" in b.key] == [
+        "Choose sequences", "Choose compounds"]
+    assert any("protein sequences from Datasets" in t.value for t in app.text)
+    assert any("collection from Datasets" in t.value for t in app.text)
+    assert not graphs.list_definitions("owner", "test")
+
+
+def test_setup_does_not_replace_unsaved_canvas(monkeypatch):
+    app = library_app(monkeypatch)
+    prefix = "visual-pipeline-test"
+    current = graphs.new_graph("md_analysis")
+    app.session_state[prefix + "-graph"] = current
+    app.session_state[prefix + "-reset"] = "previous-canvas"
+    app.session_state[prefix + "-view"] = "library"
+    app.button(key=prefix + "-template-use-protein_design").click().run()
+    assert not app.exception
+    assert app.session_state[prefix + "-graph"]["id"] == current["id"]
+    app.button(key=prefix + "-keep-before-open").click().run()
+    assert not app.exception and app.session_state[prefix + "-graph"]["id"] == current["id"]
+    assert "pipeline-pending-draft" not in app.session_state
+
+
+def test_first_project_selection_keeps_setup_and_does_not_move_it_again(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio import pipeline_graph_ui
+
+    monkeypatch.setattr(pipeline_graph_ui, "_component", lambda: lambda **kwargs: None)
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph_ui import render_pipeline_builder
+render_pipeline_builder(owner_id="owner", project_selector=lambda _: st.session_state.get("project"),
+    submit_api=lambda *a: (_ for _ in ()).throw(AssertionError("Unexpected submission")),
+    search_jobs=lambda **k: {"items": []})
+""", default_timeout=10).run()
+    prefix = "visual-pipeline-unassigned"
+    app.button(key=prefix + "-template-use-md_analysis").click().run()
+    graph = app.session_state[prefix + "-graph"]
+    app.session_state["project"] = "one"
+    app.run()
+    assert not app.exception and prefix + "-graph" not in app.session_state
+    assert app.session_state["visual-pipeline-one-view"] == "template-setup"
+    assert app.session_state["visual-pipeline-one-graph"]["id"] == graph["id"]
+    app.session_state["project"] = "two"
+    app.run()
+    assert not app.exception and "visual-pipeline-two-graph" not in app.session_state
+    assert app.session_state["visual-pipeline-one-graph"]["id"] == graph["id"]
+
+
+def test_nested_workflow_settings_drop_saved_queries_and_keep_engine_and_batch():
+    graph = starters.start_pipeline({"nodes": list(graphs.NODE_CATALOG)}, "docking", "tile_pose_redocking")
+    tool = graph["nodes"][-2]["data"]
+    tool["params"]["workflow_parameters"].update(pharmacophore_query="/private/input.json",
+                                                  reference_ligand_sdf="/private/ref.sdf", center_x=123,
+                                                  engine="rosetta_ligand")
+    tool["execution"] = {"mode": "sharded", "batch_size": 50}
+    draft = graphs.template_draft(graph)
+    settings = draft["nodes"][-2]["data"]
+    assert settings["params"]["workflow_parameters"] == {"engine": "rosetta_ligand"}
+    assert settings["execution"]["batch_size"] == 50

@@ -3658,6 +3658,8 @@ _TEMPLATE_INPUT_FIELDS = {
     "ori_token", "ligands", "ligand_formal_charges_json", "trim_ranges_json", "bias_by_res_json",
     "input_files", "avoid_structures", "also_bind_structures", "grouped_inputs", "source_job_reference",
     "md_selections", "compound_name", "design_yaml", "target_msa_a3m", "rna_secondary_structure",
+    "pharmacophore_query", "binder_template", "contacts", "bioemu2_contacts", "bioemu2_potentials",
+    "motif_atom_spec", "motif_contig", "scaffold_edits", "scaffold_name",
     "center_x", "center_y", "center_z", "size_x", "size_y", "size_z",
 }
 
