@@ -36,6 +36,15 @@ def test_workshop_admin_retains_projects_and_tools_without_credential_forms(api_
     assert not any("password" in w.label.lower() for w in app.text_input)
 
 
+def test_workshop_onboarding_distinguishes_launch_from_project_grants(api_data, monkeypatch):
+    people = [dict(p, studio_launch=p["role"] == "admin") for p in auth.list_users()]
+    monkeypatch.setattr(auth, "list_users", lambda: people)
+    app = workshop(api_data["admin_token"], api_data["admin"]["id"], "Users & access")
+    assert any("choose Launch in Workshop" in s.value for s in app.info)
+    assert any(b.label == "Save project access" for b in app.button)
+    assert not any(b.label == "Create account" for b in app.button)
+
+
 def test_workshop_account_has_no_local_password_form_and_revokes_session(api_data):
     token = api_data["student_token"]
     app = workshop(token, api_data["student"]["id"], "Account")

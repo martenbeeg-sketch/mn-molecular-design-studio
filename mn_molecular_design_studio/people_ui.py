@@ -240,7 +240,7 @@ def render(actor, projects, *, token, workshop, create_account):
         st.info("Sign in as an administrator to manage accounts. This preview uses a temporary identity.")
         return
     if workshop:
-        st.caption("Manage accounts, passwords and app access in Lab access on the private Workshop dashboard.")
+        st.caption("Add students and manage sign-in in Workshop → Lab access. Assign their Studio projects, tools and compute access here.")
     accounts = {row["id"]: row for row in auth.list_users()}
     if not accounts:
         st.info("No Studio accounts available.")
@@ -267,6 +267,9 @@ def render(actor, projects, *, token, workshop, create_account):
     dirty = []
     granted = set(auth.accessible_project_ids(person))
     current = [p["id"] for p in projects if p["id"] in granted]
+    if not person["disabled"] and person.get("studio_launch") is False:
+        st.info("Studio launch is unavailable for this account. Enable Studio and choose Launch in Workshop → Lab access. "
+                "You can prepare project permissions here before the student signs in.")
     if person["disabled"]:
         st.warning("Disabled account. Sign-in is blocked. Existing permissions are retained.")
         with st.expander("Retained access"):

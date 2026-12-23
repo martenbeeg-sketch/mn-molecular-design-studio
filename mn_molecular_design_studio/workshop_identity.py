@@ -60,7 +60,8 @@ def request(operation, **fields):
 def directory():
     rows = request("directory")
     if not isinstance(rows, list) or not rows or any(
-        not isinstance(row, dict) or set(row) != set(FIELDS) or row["role"] not in ("admin", "user")
+        not isinstance(row, dict) or set(row) != set(FIELDS) | {"studio_launch"}
+        or type(row["studio_launch"]) is not bool or row["role"] not in ("admin", "user")
         or not re.fullmatch("[0-9a-f]{32}", row["id"]) for row in rows
     ):
         raise Unavailable()
