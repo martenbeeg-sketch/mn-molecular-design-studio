@@ -96,6 +96,12 @@ def _registered(root, node, campaigns):
                 FROM molecule_observations WHERE namespace='native_ligand_interactions'
                 AND json_extract(context, '$._replica_node')=?
                 AND json_type(context, '$.native_report')='text'""", (node,)))
+            keys.update(r[0] for r in db.execute("""
+                SELECT DISTINCT json_extract(context, '$.campaign_evidence.bundle')
+                FROM molecule_observations WHERE run_id GLOB 'mnligand-*'
+                AND json_extract(context,'$._replica_node')=?
+                AND json_extract(context,'$.campaign_evidence.node')=?
+                AND json_type(context,'$.campaign_evidence.bundle')='text'""", (node, node)))
             rows = db.execute("SELECT context FROM molecule_observations WHERE namespace LIKE 'md.%' "
                               "AND json_extract(context, '$._replica_node')=?", (node,))
             for row in rows:

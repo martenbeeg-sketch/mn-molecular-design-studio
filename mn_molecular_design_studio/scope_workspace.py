@@ -58,6 +58,8 @@ def _pose_picker(parent, candidates, reports, site, kind, region, key, linked=No
     def label(identifier):
         r = options[identifier]
         rep = f"Replicate {r['replicate']:g}" if r["replicate"] is not None else r["candidate"]
+        if r.get("attempt"):
+            rep = "Attempt " + r["attempt"][:8] + " · " + rep
         return rep + " · " + _score(r) + (" ★" if r is preferred else "")
 
     chosen = parent.selectbox("Pose", list(options), index=candidates.index(initial), format_func=label,
@@ -99,7 +101,10 @@ def _pose_panel(parent, row, report, site, kind, region, mode, pairs, original, 
         except (OSError, ValueError, KeyError, sqlite3.Error):
             status.warning("The saved map or its coordinates could not be verified. Check the original under Analyze.")
         return
-    status.caption("No contact map for this source. Showing available original data.")
+    if row.get("saved_reports"):
+        status.caption("Original pose · Open Saved analyses below to inspect the recorded checks.")
+    else:
+        status.caption("No contact map for this source. Showing available original data.")
     if structure is not None:
         with structure:
             try:
@@ -110,7 +115,9 @@ def _pose_panel(parent, row, report, site, kind, region, mode, pairs, original, 
         image = ui._thumbnail(row["identity"][1])
         if image:
             diagram.image(image, width="stretch")
-        diagram.caption("Compound from SMILES · no measured contacts shown. Use Analyze to check available analyses.")
+        diagram.caption("Compound from SMILES · no measured contacts shown."
+                        if row.get("saved_reports") else
+                        "Compound from SMILES · no measured contacts shown. Use Analyze to check available analyses.")
 
 
 def _checks(compounds, identity, primary, names, group, observations, *, quality):
@@ -297,6 +304,10 @@ def render(database, user, compounds, cohort, flags, group, workflow_schema, sub
             panel.caption("No equivalent residue selected. Choose a site under Interactions to compare contacts.")
         _pose_panel(panel, pose, reports.get(sx.row_id(pose)) if pose else None, focus, kind, region,
                     mode, pairs, original, prefix)
+        if pose and pose.get("saved_reports"):
+            from .campaign_evidence_ui import render as show_reports
+            with panel:
+                show_reports(database, user, pose["candidate"], pose["saved_reports"], prefix)
     with scores:
         st.markdown("**Scores by pose · " + _plain(identity[0]) + "**")
         ui.pose_scores(compounds, identity, primary)

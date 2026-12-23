@@ -486,6 +486,10 @@ def _render_details(database, user, cache, index, entry):
 
         render_saved_interactions(database, user, structure["group_id"], record["id"], chosen,
                                   key="data-browser", read_only=read_only_workspace())
+    for observation in record.get("observations", []):
+        if evidence := observation.get("context", {}).get("campaign_evidence"):
+            from .campaign_evidence_ui import render as show_reports
+            show_reports(database, user, observation["id"], evidence["count"], "result")
     cohort = design_subject(index, result)
     if cohort:
         cohort_results = cache.get_results(database, index, cohort, include_metrics=True)

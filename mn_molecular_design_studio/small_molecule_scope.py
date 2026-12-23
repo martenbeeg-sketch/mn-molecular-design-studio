@@ -102,6 +102,8 @@ def library_rows(database, user, filters, *, observation=None, observations=None
                         json_extract(s.context,'$.portable_sha256')) AS checksum,
                json_extract(o.context,'$.is_representative') AS preferred,
                json_extract(o.context,'$.row.replicate') AS replicate,
+               json_extract(o.context,'$.campaign_evidence.count') AS saved_reports,
+               json_extract(o.context,'$.legacy_run_id') AS attempt,
                json_extract(o.context,'$._replica_observation') AS original_id,
                json_extract(o.context,'$.status') AS status
         FROM molecule_observations o JOIN molecule_members m USING (group_id,molecule_id)
@@ -133,6 +135,7 @@ def library_rows(database, user, filters, *, observation=None, observations=None
                        preferred=verdict(row["preferred"]) == "Pass", replicate=number(row["replicate"]),
                        group_id=row["group_id"], molecule_id=row["molecule_id"], original_id=row["original_id"] or row["id"],
                        structure_id=row["structure_id"], checksum=row["checksum"],
+                       saved_reports=row["saved_reports"], attempt=row["attempt"],
                        **measures(json.loads(row["metrics"])))
 
 
