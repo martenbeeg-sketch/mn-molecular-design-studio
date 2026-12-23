@@ -129,7 +129,7 @@ def _checks(compounds, identity, primary, names, group, observations, *, quality
     for lane, entries in sorted(compounds[identity].items(), key=lambda item: item[0] != primary):
         for row in entries:
             ref = sx.row_id(row)
-            measurements = [("Imported", row[metric], extra.get(ref, {}))]
+            measurements = [("Imported", row[metric], extra.get(ref, row.get("saved_checks", {})))]
             for report in observations.get(ref, ()):
                 if report["method"].removeprefix("analysis.") == method:
                     fields = report["metrics"]
@@ -304,6 +304,10 @@ def render(database, user, compounds, cohort, flags, group, workflow_schema, sub
             panel.caption("No equivalent residue selected. Choose a site under Interactions to compare contacts.")
         _pose_panel(panel, pose, reports.get(sx.row_id(pose)) if pose else None, focus, kind, region,
                     mode, pairs, original, prefix)
+        if pose and pose.get("compound_form"):
+            from .compound_forms_ui import pose_details
+            with panel:
+                pose_details(database, user, pose, prefix)
         if pose and pose.get("saved_reports"):
             from .campaign_evidence_ui import render as show_reports
             with panel:

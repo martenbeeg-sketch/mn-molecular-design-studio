@@ -2767,10 +2767,12 @@ def ingest_run(run_dir: Path, *, database=None, force=False):
         except (ValueError, OSError) as exc:
             log.info("Could not retain docking receptor snapshot for %s: %s", run_dir, exc)
     target_context_by_attempt = {}
+    attempt_dirs = {}
     if is_legacy_aggregate:
         replicate_root = run_dir / "artifacts" / "replicates"
         if replicate_root.is_dir():
             for replicate_dir in sorted(path for path in replicate_root.iterdir() if path.is_dir()):
+                attempt_dirs[replicate_dir.name] = replicate_dir
                 attempt_context = _legacy_attempt_target_context(run_dir, replicate_dir.name, metadata)
                 if attempt_context:
                     target_context_by_attempt[replicate_dir.name] = attempt_context
@@ -2791,8 +2793,13 @@ def ingest_run(run_dir: Path, *, database=None, force=False):
         best_pose_indices = (_best_docking_pose_indices(rows, eligible_paths, metric=primary_metric,
                                                        direction=ranking_direction)
                              if filename == "docking_scores.csv" else set())
+        forms_by_attempt = {}
         if filename == "docking_scores.csv":
             has_docking_scores = True
+            if attempt_dirs:
+                from .compound_forms import score_forms
+
+                forms_by_attempt = score_forms(attempt_dirs, rows)
         for index, row in enumerate(rows):
             match = compound_rows.get(str(row.get("compound_id") or ""))
             if not match:
@@ -2801,6 +2808,8 @@ def ingest_run(run_dir: Path, *, database=None, force=False):
             legacy_run_id = str(row.get("legacy_run_id") or "").strip()
             row_target_context = {**target_context_by_attempt.get(legacy_run_id, {}),
                 **recovered_target_context({"legacy_run_id": legacy_run_id, "row": row})}
+            if legacy_run_id in forms_by_attempt:
+                row_target_context["compound_form"] = forms_by_attempt[legacy_run_id][row["compound_id"]]
             pose = pose_paths[index]
             pose_digest = _file_sha256(pose) if pose and pose.is_file() else ""
             pose_identity = {

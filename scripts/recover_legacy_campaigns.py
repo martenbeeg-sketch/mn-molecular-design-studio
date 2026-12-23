@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 
+from mn_molecular_design_studio.compound_forms import attempt_forms
 from mn_molecular_design_studio.library_curation import encoded
 from mn_molecular_design_studio.molecular_database import MolecularDatabase
 from scripts.recover_legacy_rosetta import (
@@ -207,6 +208,23 @@ def evidence(run, tool, project, owner, parents, lookup, cache, counts):
                                   summary=summary, contacts=contacts)
         counts[tool] += 1
 
+def exact_checks(reports):
+    """Only unambiguous measurements on identical coordinates can drive pose filters."""
+    values = defaultdict(set)
+    for result in reports:
+        if not result["matched"]:
+            continue
+        row = result["summary"]
+        if result["method"] == "PoseBusters" and not row.get("input_preparation_error"):
+            for field in ("passed_all", "passed_test_count", "failed_test_count"):
+                if row.get(field):
+                    values["posebusters_" + field].add(row[field])
+        if result["method"] == "Native MD geometry" and row.get("success", "").lower() == "true":
+            if row.get("contacted_residue_count"):
+                values["native_ligand_contact_residues"].add(row["contacted_residue_count"])
+    return {field: next(iter(items)) for field, items in values.items() if len(items) == 1}
+
+
 class Plan:
     def __init__(self, database, node, project, owner):
         self.database = database
@@ -223,13 +241,15 @@ class Plan:
         project, owner = self.access["project_id"], self.access["owner_id"]
         refs = References(conn, project, owner)
         parents, lookup = {}, {}
-        existing = {}
+        existing, forms = {}, {}
         for run, tool in jobs:
             if run.parent.name not in ("docking", "refolding") or tool == "Nesso-1":
                 continue
             for folder, *_ in completed(run, project, owner):
                 check(folder.name not in parents, "Parent belongs to multiple aggregates")
                 parents[folder.name] = run, tool
+                if run.parent.name == "docking":
+                    forms[folder.name] = attempt_forms(folder)
             saved = {r["id"]: tuple(r) for r in conn.execute("""
                 SELECT o.* FROM molecule_observations o JOIN molecule_groups g ON o.group_id=g.id
                 WHERE o.run_id=? AND g.project_id=? AND g.owner_id=?
@@ -252,6 +272,15 @@ class Plan:
                 check(key[0] in parents and parents[key[0]][0] == run and key not in lookup
                       and ctx.get("status") == "completed" and not ctx.get("_replica_node"),
                       "Ambiguous or foreign parent observation")
+                if key[0] in forms:
+                    form = forms[key[0]].get(key[1])
+                    check(form and ctx.get("compound_form", form) == form, "Missing or conflicting docking input")
+                    ctx["compound_form"] = form
+                    obs = (*obs[:6], encoded(ctx), obs[7])
+                    self.counts["forms"] += 1
+                    if oid in self.inserts:
+                        s, _, path = self.inserts[oid]
+                        self.inserts[oid] = s, obs, path
                 lookup[key] = oid, ctx
                 self.observations[oid] = obs
         cache = {}
@@ -275,7 +304,9 @@ class Plan:
             if oid in self.inserts or oid not in existing or obs == existing[oid]:
                 continue
             previous = json.loads(existing[oid][6])
-            check(not previous.get("campaign_evidence"), "Conflicting previous analysis")
+            check(not previous.get("campaign_evidence") or
+                  previous["campaign_evidence"] == json.loads(obs[6]).get("campaign_evidence"),
+                  "Conflicting previous analysis")
             self.updates[oid] = obs[6], existing[oid][6]
 
     def attach(self, reports):
@@ -300,7 +331,7 @@ class Plan:
                 obs = self.observations[oid]
                 ctx = json.loads(obs[6])
                 ctx["campaign_evidence"] = dict(node=self.node, bundle=bundle, sha256=sha,
-                                                count=len(reports[oid]))
+                                                count=len(reports[oid]), checks=exact_checks(reports[oid]))
                 obs = (*obs[:6], encoded(ctx), obs[7])
                 self.observations[oid] = obs
                 if oid in self.inserts:

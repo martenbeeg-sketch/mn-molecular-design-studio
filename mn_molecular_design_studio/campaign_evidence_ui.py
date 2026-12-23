@@ -12,7 +12,8 @@ from .browser_home_ui import _plain
 def render(database, user, observation, count, prefix):
     if not count:
         return
-    with st.expander(f"Saved analyses · {count} reports", on_change="rerun",
+    label = "1 report" if count == 1 else f"{count} reports"
+    with st.expander(f"Saved analyses · {label}", on_change="rerun",
                      key=f"{prefix}-reports-{observation}") as section:
         if not section.open:
             return

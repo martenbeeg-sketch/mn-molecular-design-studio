@@ -26,6 +26,14 @@ def source_digest(row, checksum):
                    row["identity"], checksum])
 
 
+def source_digests(row, checksum):
+    """Include the pre-recovery key only for this exact observation and coordinate digest."""
+    yield source_digest(row, checksum)
+    if row.get("compound_form") and row.get("registered_smiles") and row["registered_smiles"] != row["identity"][1]:
+        previous = dict(row, identity=(row["identity"][0], row["registered_smiles"]))
+        yield source_digest(previous, checksum)
+
+
 def prepared_pose(data, name, receptor, smiles):
     """Use Studio's exact ligand matcher. Never guess a receptor or substitute a different pose."""
     from .engine.workflow_engine.workflows.quality_ligands import prepare, prepared_pdbqt_smiles, _selected_model_pdb

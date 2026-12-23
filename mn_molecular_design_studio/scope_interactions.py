@@ -34,7 +34,8 @@ def additional(rows, followups, root, local):
         if not row.get("checksum"):
             continue
         key = row_id(row)
-        for result in indexed.get(analysis.source_digest(row, row["checksum"]), ()):
+        linked = (result for ref in analysis.source_digests(row, row["checksum"]) for result in indexed.get(ref, ()))
+        for result in linked:
             observations[key].append(result)
             if result.get("report") and key not in saved and result["method"] == reports.METHOD:
                 path = files.location(root, result["node"] or local, result["report"])
