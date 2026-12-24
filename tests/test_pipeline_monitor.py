@@ -2,6 +2,96 @@
 from mn_molecular_design_studio.pipeline_run_results import group_controllers
 
 
+def test_campaign_report_uses_recorded_goal_and_only_explicit_totals():
+    from mn_molecular_design_studio.pipeline_monitor import campaign_progress
+
+    record = dict(objective_type="generated", objective_count=7, generated_designs=12, objective_target=10,
+                  scientifically_evaluated_designs=5, scientifically_passing_designs=3,
+                  scientifically_rejected_designs=1, scientifically_unresolved_designs=1,
+                  attempts_authorized=14, max_attempts=30, scheduler_jobs_active=2,
+                  notes="/private/data", per_generator={"PRIVATE": {}})
+    view = campaign_progress({"shared_campaign": record}, "running")
+    assert view["fraction"] == .7 and "7 / 10" in view["heading"]
+    assert view["limits"] == ["Attempts authorized 14 / 30"]
+    assert view["details"] == ["Evaluated 5", "Passed 3", "Rejected 1", "Unresolved 1", "Active jobs 2"]
+    assert "private" not in str(view).lower() and "Pending" not in str(view)
+    assert "termination_reason" not in record
+    record.update(termination_reason="budget_exhausted")
+    view = campaign_progress({"shared_campaign": record}, "completed")
+    assert view["badge"] == "Attempt limit reached" and view["fraction"] == .7
+    assert "Active jobs" not in str(view)
+
+
+def test_campaign_missing_totals_and_final_timer_have_no_invented_progress():
+    from mn_molecular_design_studio.pipeline_monitor import campaign_progress
+
+    assert campaign_progress({"nodes": {}}, "running") is None
+    assert campaign_progress({"shared_campaign": []}, "running") is None
+    record = dict(objective_type="accepted", unique_accepted=0, unique_rejected=0, objective_target=True,
+                  elapsed_seconds=float("nan"), termination_reason="/private/path")
+    view = campaign_progress({"shared_campaign": record}, "completed")
+    assert view["fraction"] is None and "Goal not recorded" in view["heading"]
+    assert "private" not in str(view) and view["details"] == ["Unique rejected 0"]
+    timer = dict(objective_type="time", elapsed_seconds=75, max_runtime_seconds=3600,
+                 remaining_seconds=3525, objective_count=81, validations_active=2)
+    view = campaign_progress({"shared_campaign": timer}, "running")
+    assert view["fraction"] is None and view["limits"] == ["Elapsed 1m 15s", "Time limit 1h 00m", "58m 45s remaining"]
+    timer.update(deadline_at="2026-03-10T12:05:00+01:00")
+    final = campaign_progress({"shared_campaign": timer}, "cancelled")
+    assert "Deadline 10 Mar 2026, 11:05 UTC" in final["limits"]
+    assert "remaining" not in str(final) and "Active" not in str(final)
+
+
+def test_campaign_receipt_is_not_duplicated_or_inferred_from_output_count():
+    from mn_molecular_design_studio.pipeline_monitor import campaign_progress
+
+    summary = {"accepted_target": 10, "termination_reason": "runtime_exhausted",
+               "candidate_count": 220, "counters": {"designs_authorized": 101, "rejected_candidates": 8}}
+    stop = {"campaign_summary": summary, "max_design_attempts": 250}
+    execution = {"nodes": {"end": {"campaign_stop": stop}, "next": {"output": {"campaign_stop": stop}}}}
+    view = campaign_progress(execution, "completed")
+    assert view["fraction"] is None and "Count not recorded" in view["heading"]
+    assert view["limits"] == ["Attempts authorized 101 / 250"] and view["details"] == ["Rejected 8"]
+    assert view["badge"] == "Time limit reached"
+    execution["shared_campaign"] = {"unique_accepted": 13, "accepted_target": 10, "status": "target_reached"}
+    view = campaign_progress(execution, "completed")
+    assert view["fraction"] == 1 and "13 / 10" in view["heading"] and view["badge"] == "Goal reached"
+
+
+def test_campaign_diagnostics_keep_native_totals_and_unknown_measurements_separate():
+    from mn_molecular_design_studio.pipeline_monitor import campaign_diagnostics
+
+    assert campaign_diagnostics({}) == "GPU compute unavailable"
+    assert campaign_diagnostics(dict(compute_seconds=0, generated_native_rejected=2, native_rejected_unique=1)) == (
+        "Native rejections 2 · Unique native rejections 1 · GPU compute 0.0s")
+
+
+def test_live_campaign_reads_recorded_progress_on_refresh(tmp_path):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio.engine.workflow_engine.core.jobs import write_json
+
+    path = tmp_path / "graph_execution.json"
+    execution = {"nodes": {"first": {"status": "running"}},
+                 "shared_campaign": {"objective_count": 3, "objective_target": 10, "validations_active": 2}}
+    write_json(path, execution)
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_run_results_ui import render_monitor
+row = dict(task_group="campaign", run_id="live", status="running", run_dir={str(tmp_path)!r})
+graph = dict(nodes=[dict(id="first", data=dict(label="Example"))])
+render_monitor(row, graph, lambda **kwargs: None, lambda *args: None, None)
+""").run()
+    assert not app.exception
+    assert app.get("progress")[0].value == 30
+    assert any("Active validations 2" in item.value for item in app.markdown)
+    execution["shared_campaign"].update(objective_count=10, termination_reason="target_reached")
+    write_json(path, execution)
+    app.run()
+    assert not app.exception
+    assert app.get("progress")[0].value == 100
+    assert not any("Active validations" in item.value for item in app.markdown)
+
+
 def test_pipeline_runs_group_only_recorded_children_within_scope():
     parent = dict(run_id="one", node_id="local", owner_id="me", project_id="project")
     child = dict(parent, run_id="two", parent_run_id="one")

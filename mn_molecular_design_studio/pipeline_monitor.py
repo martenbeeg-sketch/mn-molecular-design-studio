@@ -1,6 +1,8 @@
 """Compact, read-only views over the submitted graph and recorded job receipts."""
 from collections import Counter
+import math
 
+from mn_molecular_design_studio.logical_runs import TERMINAL
 from mn_molecular_design_studio.pipeline_display import recorded_predictions, step_labels
 from mn_molecular_design_studio.pipeline_run_results import project_steps
 
@@ -16,6 +18,151 @@ def _quantity(count, name):
 
 def status_label(value):
     return {"cached": "Reused", "not_reached": "Not reached"}.get(value, value.replace("_", " ").capitalize())
+
+
+_CAMPAIGN_OUTCOMES = {
+    "target_reached": ("Goal reached", "green"),
+    "shared_target_reached": ("Shared goal reached", "green"),
+    "runtime_exhausted": ("Time limit reached", "orange"),
+    "budget_exhausted": ("Attempt limit reached", "orange"),
+    "compute_exhausted": ("Compute limit reached", "orange"),
+    "cancelled": ("Cancelled", "gray"),
+    "canceled": ("Cancelled", "gray"),
+    "interrupted": ("Interrupted", "orange"),
+    "failed": ("Failed", "red"),
+}
+
+
+def _count(*values):
+    return next((v for v in values if type(v) is int and v >= 0), None)
+
+
+def _valid_seconds(value):
+    return type(value) in (int, float) and 0 <= value < math.inf
+
+
+def _duration(value):
+    if not _valid_seconds(value):
+        return None
+    hours, seconds = divmod(int(value), 3600)
+    minutes, seconds = divmod(seconds, 60)
+    if hours:
+        return f"{hours}h {minutes:02}m"
+    return f"{minutes}m {seconds:02}s" if minutes else f"{seconds}s"
+
+
+def campaign_diagnostics(report):
+    """Keep the per-engine counters separate from the shared goal."""
+    parts = []
+    for label, key in (("Native passes", "generated_native_pass"), ("Native rejections", "generated_native_rejected"),
+                       ("Unique native rejections", "native_rejected_unique"),
+                       ("Native filter unavailable", "generated_native_filter_unavailable"),
+                       ("Concurrent job limit", "max_concurrent_generation_jobs")):
+        value = _count(report.get(key))
+        if value is not None:
+            parts.append(f"{label} {value:,}")
+    seconds = report.get("compute_seconds")
+    parts.append(f"GPU compute {seconds:,.1f}s" if _valid_seconds(seconds) else "GPU compute unavailable")
+    return " · ".join(parts)
+
+
+def _campaign_goal(report, stop):
+    if report.get("objective_type") == "time":
+        return "Timed campaign", None
+    generated = report.get("objective_type") == "generated"
+    heading = "Generated" if generated else ("Passing results" if stop else "Unique passes")
+    count = _count(report.get("objective_count"),
+                   report.get("generated_designs" if generated else "unique_accepted"))
+    target = _count(report.get("objective_target"), report.get("generated_target" if generated else "accepted_target"),
+                    stop.get("passing_design_target"))
+    if count is not None and target:
+        return f"{heading} {count:,} / {target:,}", min(count, target) / target
+    if count is not None:
+        return f"{heading} {count:,} · Goal not recorded", None
+    if target:
+        return f"{heading} · Goal {target:,} · Count not recorded", None
+    return "Campaign totals unavailable", None
+
+
+def _campaign_limits(report, counters, stop, final):
+    from mn_molecular_design_studio.campaign_objectives import timestamp
+
+    limits = []
+    used = _count(report.get("attempts_authorized"), report.get("designs_authorized"), counters.get("designs_authorized"))
+    maximum = _count(report.get("max_attempts"), stop.get("max_design_attempts"))
+    if used is not None:
+        limits.append(f"Attempts authorized {used:,}" + (f" / {maximum:,}" if maximum else ""))
+    elif maximum:
+        limits.append(f"Attempt limit {maximum:,}")
+    if elapsed := _duration(report.get("elapsed_seconds")):
+        limits.append(f"Elapsed {elapsed}")
+    if duration := _duration(report.get("max_runtime_seconds")):
+        limits.append(f"Time limit {duration}")
+    elif hours := stop.get("max_runtime_hours"):
+        if type(hours) in (int, float) and 0 < hours < math.inf:
+            limits.append(f"Time limit {hours:g}h")
+    deadline = report.get("deadline_at") or stop.get("deadline_at")
+    if isinstance(deadline, str):
+        try:
+            limits.append(f"Deadline {timestamp(deadline):%d %b %Y, %H:%M UTC}")
+        except (ValueError, OverflowError):
+            pass
+    if not final and (remaining := _duration(report.get("remaining_seconds"))):
+        limits.append(f"{remaining} remaining")
+    return limits
+
+
+def campaign_progress(execution, run_status):
+    """Project only recorded totals. A run can finish without meeting its campaign goal."""
+    report = execution.get("shared_campaign")
+    stop = {}
+    if not isinstance(report, dict) or not report:
+        # Older runs store their final report on the stop step. Ignore copies
+        # passed through downstream outputs, which would count it more than once.
+        stop = next((state["campaign_stop"] for state in (execution.get("nodes") or {}).values()
+                     if isinstance(state, dict) and isinstance(state.get("campaign_stop"), dict)), {})
+        report = stop.get("campaign_summary")
+        if not isinstance(report, dict) or not report:
+            return None
+
+    counters = report.get("counters")
+    counters = counters if isinstance(counters, dict) else {}
+    clock = report.get("objective_type") == "time"
+    generated = report.get("objective_type") == "generated"
+    reason = report.get("termination_reason") or report.get("status")
+    outcome = _CAMPAIGN_OUTCOMES.get(reason) if isinstance(reason, str) else None
+    final = run_status in TERMINAL or bool(outcome) or str(report.get("status")) in TERMINAL
+    if outcome:
+        badge, color = outcome
+    elif final:
+        badge, color = "Last report", "gray"
+    else:
+        badge, color = ("Paused", "gray") if run_status == "paused" else ("In progress", "blue")
+
+    # Evaluation decisions, distinct results and active jobs have different
+    # denominators. Never infer pending or rejected counts by subtraction.
+    if stop:
+        fields = [("Generated", "generated_candidates"), ("Passed validation", "validated_accepted_candidates"),
+                  ("Rejected", "rejected_candidates"), ("Awaiting validation", "pending_validation_candidates")]
+    elif generated:
+        fields = [("Evaluated", "scientifically_evaluated_designs"), ("Passed", "scientifically_passing_designs"),
+                  ("Rejected", "scientifically_rejected_designs"), ("Unresolved", "scientifically_unresolved_designs")]
+    else:
+        fields = [("Generated", "generated_designs")] if clock else []
+        fields += [("Unique rejected", "unique_rejected"), ("Validation failed", "unique_validation_failed"),
+                   ("Duplicates", "duplicate_candidates")]
+    if not final:
+        fields.append(("Active jobs", "scheduler_jobs_active") if generated else ("Active attempts", "attempts_active"))
+        fields.append(("Active validations", "validations_active"))
+    details = []
+    for label, key in fields:
+        value = _count(report.get(key), counters.get(key))
+        if value is not None:
+            details.append(f"{label} {value:,}")
+
+    heading, fraction = _campaign_goal(report, stop)
+    limits = _campaign_limits(report, counters, stop, final)
+    return dict(heading=heading, fraction=fraction, badge=badge, color=color, details=details, limits=limits)
 
 
 def _output_count(step):

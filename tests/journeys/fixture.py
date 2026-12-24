@@ -72,7 +72,12 @@ def main():
              "edges": [{"source": "source", "target": "prediction"}]}
     tasks = [{"name": f"{seq}_{compound}", "compound_name": compound}
              for seq in ("First", "Second") for compound in ("sample_A", "sample_B")]
-    execution = {"nodes": {
+    execution = {"shared_campaign": {
+        "status": "target_reached", "termination_reason": "target_reached", "objective_type": "generated",
+        "objective_count": 20, "objective_target": 20, "attempts_authorized": 24, "max_attempts": 30,
+        "scientifically_evaluated_designs": 18, "scientifically_passing_designs": 12,
+        "scientifically_rejected_designs": 5, "scientifically_unresolved_designs": 1,
+    }, "nodes": {
         "source": {"status": "completed", "output": {"molecule_task": {"compound_set_file": "saved.json"}}},
         "prediction": {"status": "completed", "candidate_count": 20,
                        "execution_specification": {"effective_parameters": {"tasks": tasks}}},

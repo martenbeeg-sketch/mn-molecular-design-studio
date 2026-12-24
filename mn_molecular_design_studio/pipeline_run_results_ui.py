@@ -342,7 +342,28 @@ def render_step_highlights(parent_ref, parent, graph, execution):
                              key + "-status": [], key + "-target": ""},))
 
 
+def _campaign_card(execution, status):
+    from mn_molecular_design_studio.pipeline_monitor import campaign_progress
+
+    report = campaign_progress(execution, status)
+    if not report:
+        return
+    with st.container(border=True, gap="xsmall"):
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.markdown("**Campaign progress**", width="content")
+            st.badge(report["badge"], color=report["color"])
+            st.space("stretch")
+            st.markdown(f"**{report['heading']}**", width="content")
+        if report["fraction"] is not None:
+            st.progress(report["fraction"])
+        if report["details"]:
+            st.write(" · ".join(report["details"]))
+        if report["limits"]:
+            st.caption(" · ".join(report["limits"]))
+
+
 def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_dir=None, user_id=None):
+    _campaign_card(execution, parent.get("status"))
     key = f"pipeline-run-step-{parent_ref}"
     view = pipeline_run_results.project_steps(parent_ref, parent, graph, execution, linked,
                                               run_dir=run_dir, step_id=st.session_state.get(key))
@@ -640,6 +661,7 @@ def render_monitor(row, graph, component, diagnostics, user_id, submit_api=None,
             st.session_state.pop("pipeline-recovery-notice")
             st.success("Recovery queued. Successful work stays with this run.")
         recovery_controls({**row, "status": current}, graph, execution, user_id, submit_api, can_submit=can_submit)
+        _campaign_card(execution, current)
         if not monitor["cards"]:
             if current in TERMINAL:
                 st.info("No steps were recorded for this run. Open results to review its files and logs.")
