@@ -243,6 +243,27 @@ class Agent:
         self._processed_purge_receipts = set()
         self._library_transfer_threads = {}
         self._library_transfer_lock = threading.Lock()
+        self._queue_checked = 0.0
+        self._idle_at = None
+
+    def _idle_report(self):
+        """Publish only a timestamp for a confirmed empty scheduler, never its job list."""
+        from ..engine.workflow_engine.core.central_scheduler import _client
+
+        now = time.monotonic()
+        if not self._queue_checked or now - self._queue_checked >= 60:
+            self._queue_checked = now
+            self._idle_at = None
+            try:
+                status = _client(timeout=1).status()
+                counts = status.get("job_counts") if isinstance(status, dict) else None
+                if (isinstance(counts, dict) and status.get("status") == "ok" and
+                        all(type(n) is int and n >= 0 and (n == 0 or k in {"completed", "failed", "cancelled"})
+                            for k, n in counts.items())):
+                    self._idle_at = time.time()
+            except (OSError, RuntimeError, TypeError, ValueError):
+                pass
+        return self._idle_at
 
     def snapshot(self, *, cached_reference_hashes_only=False):
         if time.monotonic() - self._inventory_time > 120 or not self._inventory:
@@ -256,6 +277,7 @@ class Agent:
             pass  # Some platforms do not expose a system load average.
         storage_online = self.storage_online()
         return self._inventory | {"scheduler_online": online, "resources": resources,
+                                  "scheduler_idle_at": self._idle_report() if online else None,
                                   "references": capabilities.reference_inventory(self._reference_probes),
                                   "reference_hashes": capabilities.reference_fingerprints(
                                       self._reference_probes, self._reference_hash_cache,

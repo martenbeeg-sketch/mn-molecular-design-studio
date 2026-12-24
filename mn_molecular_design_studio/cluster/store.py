@@ -405,6 +405,11 @@ class Store:
 
     @staticmethod
     def _present_job(item, node, transfer=None):
+        item.pop("scheduler_idle_at", None)
+        if node and node["availability"] == "online" and item.get("status") in {"queued", "paused", "running"}:
+            stamp = node["snapshot"].get("scheduler_idle_at")
+            if type(stamp) in (float, int) and 0 <= time.time() - stamp <= 90:
+                item["scheduler_idle_at"] = stamp
         item.update(node_name=node["name"] if node else "Not assigned", availability=node["availability"] if node else "pending",
                     last_seen_at=node["last_seen_at"] if node else None)
         if transfer:

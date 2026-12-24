@@ -39,6 +39,35 @@ def disk(path):
     return parent, usage.free, usage.total
 
 
+def volume_report(home, results, *, system=Path("/")):
+    """Report available space once per filesystem, without scanning directories."""
+    volumes = {}
+    for label, path in (("System", system), ("Studio", home), ("Results", results)):
+        try:
+            if not path.is_dir():
+                raise OSError
+            device = path.stat().st_dev
+            if device in volumes:
+                volumes[device]["locations"].append(label)
+                continue
+            usage = shutil.disk_usage(path)
+            usable = usage.used + usage.free
+            if usable <= 0:
+                raise OSError
+            volumes[device] = {"locations": [label], "free": usage.free,
+                               "available_percent": round(100 * usage.free / usable, 1),
+                               "low": usage.free * 20 <= usable or usage.free < 20 * 2**30}
+        except (ValueError, OSError):
+            volumes[label] = {"locations": [label], "free": None}
+    return list(volumes.values())
+
+
+def free_space(size):
+    if type(size) is not int or size < 0:
+        return "Unavailable"
+    return f"{size / 2**40:,.1f} TiB" if size >= 2**40 else f"{size / 2**30:,.1f} GiB"
+
+
 def catalog_roots(path):
     with _reader(path) as db:
         return {name: {"records": records, "busy": busy, "last": last, "unassigned": unassigned}
@@ -76,6 +105,50 @@ def check_runs(catalog, root, offset=0, limit=200):
             reason = "Cannot inspect"
         problems.append({"Run path": name, "Finding": reason})
     return len(rows), problems
+
+
+def local_activity(catalog, root, *, cluster=None):
+    """Compare local references with this node's shared index, without opening job folders."""
+    with _reader(catalog) as db:
+        match = "NULL"
+        params = []
+        if cluster is not None:
+            try:
+                # Reading a report must never enroll or create a node.
+                node = (cluster / "node-id").read_text().strip()
+                if node:
+                    uri = (cluster / "coordinator.sqlite3").as_uri() + "?mode=ro"
+                    db.execute("ATTACH DATABASE ? AS shared", (uri,))
+                    db.execute("SELECT node_id,local_ref FROM shared.jobs LIMIT 0")
+                    match = """EXISTS (SELECT 1 FROM shared.jobs s WHERE s.node_id=?
+                               AND s.local_ref=j.task_group || '/' || j.run_id)"""
+                    params.append(node)
+            except (OSError, sqlite3.Error, ValueError):
+                pass  # Still report local counts when the comparison is unavailable.
+        rows = db.execute(f"""
+            SELECT j.status, {match}, count(*), sum(j.hidden), sum(coalesce(j.owner_id,'')=''), max(j.created_at)
+            FROM jobs j JOIN storage_roots r ON r.id=j.storage_root_id
+            WHERE r.path=? AND j.status IN ('queued','running','starting','preparing','cancelling','paused')
+            GROUP BY 1,2 ORDER BY 1,2
+        """, (*params, str(root)))
+        return [{"Last status": state.title(), "Shared record": {1: "Found", 0: "No match"}.get(link, "Unchecked"),
+                 "Records": count, "Hidden": hidden, "No owner ID": unassigned,
+                 "Newest submission": str(newest or "")[:10] or "—"}
+                for state, link, count, hidden, unassigned, newest in rows]
+
+
+def recorded_activity(shared):
+    """Count catalog labels, not live queue entries, without parsing result payloads."""
+    with _reader(shared) as db:
+        return [{"Last status": state.title(), "Folder": "Missing" if files == "not_found" else
+                 "Present" if files == "present" else "Unknown", "Records": count,
+                 "Hidden": hidden, "Newest submission": str(newest or "")[:10] or "—"}
+                for state, files, count, hidden, newest in db.execute("""
+                    SELECT i.status, j.data_state, count(*), sum(i.hidden), max(i.created_at)
+                    FROM job_search_index i JOIN jobs j ON i.job_id=j.id
+                    WHERE i.status IN ('paused','running','queued')
+                    GROUP BY i.status,j.data_state ORDER BY i.status,j.data_state
+                """)]
 
 
 def history_counts(shared, replica):

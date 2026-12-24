@@ -1232,12 +1232,53 @@ def _edit_pipeline_step_batches(graph, resource_key, source_types, edits_key):
         st.caption("The connected steps use their tool defaults.")
 
 
+def _edit_fixed_run_budgets(graph, resource_key, generators, settings):
+    from mn_molecular_design_studio.campaign_objectives_ui import render_time_limits
+    from mn_molecular_design_studio.pipeline_node_ui import _render_field
+
+    st.subheader("Fixed run budgets")
+    campaign = graph.get("shared_campaign") or {}
+    campaign_steps = set(campaign.get("generator_nodes", ())) if campaign.get("enabled") else set()
+    pending = {node["id"] for node in graph["nodes"]
+               if node["data"]["kind"] == "campaign_stop" and node["data"].get("enabled", True)}
+    while pending:
+        campaign_steps.update(pending)
+        pending = {edge["source"] for edge in graph["edges"]
+                   if edge["target"] in pending and edge["source"] not in campaign_steps and not edge.get("loop_back")}
+
+    for node in generators:
+        data = node["data"]
+        params = data["params"]
+        if node["id"] in campaign_steps or params.get("distributed_campaign"):
+            continue
+        field = next((field for field in NODE_CATALOG[data["kind"]]["fields"] if field["name"] == "num_designs"), None)
+        if field:
+            name = field["name"]
+            value = params.get(name, field["default"])
+            params[name] = _render_field({**field, "label": f"{data['label']} · {field['label']}"}, params,
+                                         f"{resource_key}-{node['id']}-fixed-budget-{value}")
+
+    if settings["mode"] != "sharded":
+        st.caption("Turn on scheduler batching in Pipeline defaults to set a dispatch time limit.")
+        return True
+    st.caption("The duration is measured from the start of each eligible batched step. "
+               "The deadline stops new submissions across those steps, and submitted batches can finish.")
+    limits, ready = render_time_limits(st, settings, key=resource_key + "-resources-time")
+    if ready:
+        for name in ("max_runtime_seconds", "deadline_at"):
+            settings.pop(name, None)
+        settings.update(limits)
+    return ready
+
+
 def _advanced_scheduling(graph, resource_key, source_types, edits_key, settings):
     from mn_molecular_design_studio import candidate_execution
     from mn_molecular_design_studio.cluster.workstation_access import automatic_settings
     automatic_settings(settings)
+    budget_editor = st.container()
     batch_editor = st.container()
     scheduler_steps = {}
+    generators = []
     has_md_analysis = False
     for node in graph["nodes"]:
         data = node["data"]
@@ -1249,6 +1290,8 @@ def _advanced_scheduling(graph, resource_key, source_types, edits_key, settings)
             has_md_analysis = True
         elif unit:
             scheduler_steps[node["id"]] = node
+            if unit == "design attempt":
+                generators.append(node)
     st.subheader("Pipeline defaults")
     sharded = st.checkbox(
         "Split compatible inputs into scheduler batches",
@@ -1268,7 +1311,6 @@ def _advanced_scheduling(graph, resource_key, source_types, edits_key, settings)
         "Minimum free VRAM (GiB)", min_value=0., value=float(settings["min_vram_gb"]), key=resource_key + "-resources-vram",
     ))
 
-    resources_ready = True
     if sharded:
         settings["mode"] = "sharded"
         settings["one_batch_per_workstation"] = st.checkbox(
@@ -1293,14 +1335,6 @@ def _advanced_scheduling(graph, resource_key, source_types, edits_key, settings)
         settings["incremental_cpu"] = st.checkbox(
             "Process completed batches while prediction continues (CPU)", value=settings["incremental_cpu"], key=resource_key + "-resources-incremental",
         )
-        from mn_molecular_design_studio.campaign_objectives_ui import render_time_limits
-        st.caption("Dispatch time limits apply to each partitioned step. Shared campaign objectives can set limits across selected design branches.")
-        limits, ready = render_time_limits(st, settings, key=resource_key + "-resources-time")
-        resources_ready = ready
-        if ready:
-            for name in ("max_runtime_seconds", "deadline_at"):
-                settings.pop(name, None)
-            settings.update(limits)
     else:
         settings["mode"] = "native"
         settings.pop("one_batch_per_workstation", None)
@@ -1312,6 +1346,8 @@ def _advanced_scheduling(graph, resource_key, source_types, edits_key, settings)
             "Keep partial results and allow missing branches", value=settings["failure_policy"] == "partial",
             key=resource_key + "-resources-partial",
         ) else "all"
+    with budget_editor:
+        resources_ready = _edit_fixed_run_budgets(graph, resource_key, generators, settings)
     graph["candidate_execution"] = candidate_execution.policy(settings)
     with batch_editor:
         _edit_pipeline_step_batches(graph, resource_key, source_types, edits_key)

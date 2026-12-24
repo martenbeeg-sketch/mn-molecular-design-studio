@@ -93,6 +93,7 @@ def agent_state(current):
 
 
 def local_report():
+    from .settings_storage import volume_report
     current = config.load()
     database = app_home() / "database"
     shared = current["mode"] in ("peer", "coordinator")
@@ -104,6 +105,7 @@ def local_report():
         **release.release_info(), **_accounts(database / "user_access.sqlite3"),
         **worker_report(_workers()), "agent": agent_state(current), "access": access, "presets": tool_presets.advertised_revision(),
         "sharing": current["share_molecular_database"],
+        "volumes": volume_report(app_home(), runs_root()),
         "jobs": _count(config.home() / "coordinator.sqlite3" if shared else catalog_path(),
                        "SELECT count(*) FROM jobs"),
         "structures": _count(database / "molecular_library.sqlite3", "SELECT count(*) FROM molecule_structures"),
@@ -165,6 +167,22 @@ def snapshot(current, api_url):
         return rows, api.result()
 
 
+def capacity(row):
+    """Keep only recognised mount labels and numeric reports, including from older peers."""
+    volumes = row.get("volumes")
+    if not isinstance(volumes, list):
+        return []
+    out = []
+    for volume in volumes:
+        if not isinstance(volume, dict) or not isinstance(volume.get("locations"), list):
+            continue
+        names = [name for name in ("System", "Studio", "Results") if name in volume["locations"]]
+        free = volume.get("free")
+        if names and type(free) is int and free >= 0:
+            out.append((names, free, volume.get("low") is True))
+    return out
+
+
 def summarize(rows, api, *, peer_mode):
     """Report partial coverage explicitly. Never add up replicated catalog rows."""
     local = rows[0]
@@ -204,11 +222,20 @@ def summarize(rows, api, *, peer_mode):
         storage_issue = True
     else:
         storage_hint += " · Local copy" if peer_mode else " · This computer"
+    if any(low for row in checked for _, _, low in capacity(row)):
+        storage_hint += " · Low space"
+        storage_issue = True
+    elif any("volumes" in row and {k for names, _, _ in capacity(row) for k in names}
+             != {"System", "Studio", "Results"} for row in checked):
+        storage_hint += " · Check storage"
+        storage_issue = True
+    agent_issue = any(r.get("agent") not in (None, "Recent", "Standalone") for r in checked)
     missing = total - len(checked)
     return {
         "Workstations": (f"{online} of {total} online",
                          "Peer report missing" if missing else
-                         "Local API unavailable" if not api else "Computer status and access rules", online < total),
+                         "Local API unavailable" if not api else "Check agent heartbeat" if agent_issue else
+                         "Computer status and access rules", online < total or agent_issue),
         "People & permissions": (number("active", "active accounts"),
                                  "Check accounts and access rules" if not accounts else
                                  "Access comparison incomplete" if not complete else

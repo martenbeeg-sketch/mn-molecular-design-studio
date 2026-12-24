@@ -5,12 +5,26 @@ from pathlib import Path
 
 import streamlit as st
 
-from . import job_catalog, settings_health, settings_storage as storage
+from . import job_catalog, settings_storage as storage
 from .cluster import config
-from .settings_ui import open_workstations, pending, scope
+from .settings_ui import open_workstations, pending, scope, workstation_reports
 
 
 def _locations(home, settings, current):
+    volumes = storage.volume_report(home, Path(settings["results_directory"]))
+    st.markdown("**Free space on this computer**")
+    for column, volume in zip(st.columns(len(volumes)), volumes):
+        names = " + ".join(volume["locations"])
+        column.metric(names, storage.free_space(volume["free"]))
+        if volume.get("low"):
+            column.warning(f"Low space · {volume['available_percent']}% free")
+        elif volume.get("free") is not None:
+            column.caption(f"{volume['available_percent']}% free")
+    st.caption("Locations on the same volume share free space. A warning appears at 5% free or less, "
+               "or below 20 GiB. Free space excludes reserved blocks.")
+    if any(v.get("low") for v in volumes):
+        st.warning("Check the affected volume before starting large work. Review old recovery copies and caches "
+                   "with an administrator. Verify a separate backup before removing anything.")
     for title, path, detail in (
         ("Results", Path(settings["results_directory"]), "Original runs, large trajectories and ensemble files stay with their owning workstation."),
         ("Datasets and Data Browser", home / "database", "The local molecular library and portable files are separate from Results."),
@@ -52,10 +66,10 @@ def _sync(current, api_url):
     if not current["peers"]:
         st.info("No trusted peers configured.")
     with st.container(horizontal=True):
-        st.button("Refresh reports", key="storage-refresh", icon=":material/refresh:")
+        refresh = st.button("Refresh reports", key="storage-refresh", icon=":material/refresh:")
         st.button("Open workstation connections", key="sync-connections", on_click=open_workstations, args=("Connection",))
-    with st.spinner("Comparing workstation reports…"):
-        reports, _ = settings_health.snapshot(current, api_url)
+    reports, _, checked_at = workstation_reports(current, api_url, refresh=refresh)
+    st.caption(f"Checked at {checked_at:%H:%M:%S %Z}")
     rows = []
     for report in reports:
         def count(key):
@@ -138,6 +152,16 @@ def _catalog(settings, current):
     if not (total := roots.get(str(root), {}).get("records", 0)):
         st.caption("No indexed runs for the active folder.")
     else:
+        if roots[str(root)]["busy"]:
+            shared = current["mode"] in ("peer", "coordinator")
+            with st.expander("Local records without a final status"):
+                st.caption("The local index still lists these records as unfinished in the active Results folder. "
+                           "Check the scheduler for live work.")
+                rows = storage.local_activity(path, root, cluster=config.home() if shared else None)
+                st.dataframe(rows, hide_index=True, width="stretch")
+                if shared:
+                    st.caption("Found means the same workstation and run reference appear in shared history. "
+                               "Count that job only once. Unchecked means the comparison was unavailable.")
         st.caption("Check up to 200 indexed paths at a time for run folders and metadata. No reindexing or file changes.")
         offset = 0
         if total > 200:
@@ -156,12 +180,20 @@ def _catalog(settings, current):
         return
     st.markdown("**Shared Results history**")
     try:
+        activity = storage.recorded_activity(config.home() / "coordinator.sqlite3")
         records, indexed, counts = storage.history_counts(config.home() / "coordinator.sqlite3",
                                                            config.home() / "replication.sqlite3")
     except sqlite3.Error:
         st.warning("The shared catalog could not be read. Check the workstation services.")
         return
     st.caption(f"{records:,} records · {indexed:,} indexed for search. Includes hidden jobs and historical entries.")
+    if activity:
+        with st.expander("Recorded job statuses"):
+            st.caption("These are saved statuses. Check the shared scheduler in Workstations for the live queue. "
+                       "My Results → History → Unconfirmed shows old statuses after a recent idle report.")
+            st.dataframe(activity, hide_index=True, width="stretch")
+            st.caption("Hidden records are included in these counts. Check the original folder and owner "
+                       "before retiring a record. A missing folder alone does not establish a cancellation.")
     if records != indexed:
         st.warning("The search index is incomplete. Check the owning workstation before rebuilding it.")
     with st.container(horizontal=True):

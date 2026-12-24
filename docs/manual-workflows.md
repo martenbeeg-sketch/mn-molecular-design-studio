@@ -428,13 +428,30 @@ The original execution status stays visible.
 - **Unavailable** means the original folder was missing at the last storage
   check and the reason is unknown. A temporarily offline computer alone does
   not move its jobs here.
+- **Unconfirmed** covers queued, paused or running records last updated at
+  least 24 hours before the owning computer reported an empty scheduler.
+  The scheduler report must be recent when the list is fetched. Refresh to
+  check again. An idle report cannot establish the final outcome. Use **Open
+  record** if the folder is available and check with the owner before retrying.
+  Hidden records stay under **Show removed jobs**.
 
-For an unresolved job, administrators can use **Change label** to mark it
+For an unavailable job, administrators can use **Change label** to mark it
 retired or test. **Clear label** reverses the choice. Other workstations get
 these changes on their next successful sync, including after reconnecting.
 Reopen **My results** or use **Refresh** to see changes. Only people with
 access to the job see its label. Files, job status and project access stay
-unchanged. A returning folder appears under **Current** on the next refresh.
+unchanged. A returning folder for a finished job appears under **Current** on the next refresh.
+
+Administrators can open **Settings → Overview → Check queues** to distinguish
+waiting work, paused campaigns and running jobs by application. A missing
+workstation report leaves the totals incomplete. **Storage & synchronisation
+→ Catalog** shows saved statuses separately. Expand **Local records without
+a final status** to check how many also appear in shared history. **No match**
+means the shared catalog lacks the same workstation and run reference.
+**Unchecked** means Studio could not compare them. The overview reuses workstation
+checks for up to 15 seconds in the same session. **Refresh** requests new
+reports. Low space means at most 5% free or less than 20 GiB available.
+Locations can share a disk. Verify a separate backup before removing any files.
 
 ### Inside a run
 

@@ -29,6 +29,61 @@ def test_overview_compares_revisions_and_shows_partial_reports():
     assert health.summarize([report()], {}, peer_mode=False)["Advanced"][2]
 
 
+def test_health_view_surfaces_low_volume_once_and_handles_partial_reports(tmp_path, monkeypatch):
+    from mn_molecular_design_studio.cluster import scheduler_queue_ui
+    from unittest.mock import Mock
+
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path))
+    config.save({"mode": "peer", "coordinator_url": "http://127.0.0.1:8766"})
+    volumes = [{"locations": ["System", "Studio"], "free": 90 * 2**30, "low": True},
+               {"locations": ["Results"], "free": 15 * 2**40}]
+    peer = report(name="Second", volumes=volumes, conflicts=1, agent="Stale")
+    rows = [report(agent="Recent", conflicts=0), peer, {"name": "Third"}]
+    cards = health.summarize(rows[:2], report(), peer_mode=True)
+    assert "Low space" in cards["Storage & synchronisation"][1] and cards["Workstations"][2]
+    assert health.capacity(dict(volumes=[{}, None, {"locations": ["/private"], "free": 0}])) == []
+    monkeypatch.setattr(health, "snapshot", lambda *args: (rows, report()))
+    queues = Mock(return_value=[("Local", []), ("Second", []), ("Third", None)])
+    monkeypatch.setattr(scheduler_queue_ui, "workstation_queues", queues)
+    app = AppTest.from_string(
+        'from mn_molecular_design_studio.settings_ui import navigation\nnavigation("", False)'
+    ).run()
+    assert not app.exception and queues.call_count == 0
+    assert len(app.warning) == 1 and "Second · System + Studio · 90.0 GiB" in app.warning[0].value
+    data = app.dataframe[0].value
+    assert data["Results"].tolist() == ["—", "15.0 TiB", "—"]
+    assert data["Agent"].tolist() == ["Recent", "Stale", "No report"]
+    assert data["Database sync"].tolist() == ["No conflicts", "1 conflict", "—"]
+    app.button(key="settings-check-queues").click().run()
+    assert not app.exception and queues.call_count == 1 and all(m.value == "—" for m in app.metric)
+
+
+def test_admin_reports_reuse_only_recent_matching_checks(monkeypatch):
+    from unittest.mock import Mock
+    from mn_molecular_design_studio import settings_ui
+
+    snapshot = Mock(return_value=([report()], report()))
+    monkeypatch.setattr(health, "snapshot", snapshot)
+    state = {"_molecular_database_user": {"id": "a", "role": "admin"}}
+    monkeypatch.setattr(settings_ui.st, "session_state", state)
+    current = {"name": "Local", "node_token": "private-token"}
+    read = settings_ui.workstation_reports
+    first = read(current, "url", refresh=False)
+    assert read(current, "url", refresh=False) is first
+    assert snapshot.call_count == 1 and "private-token" not in repr(state)
+    read(current, "url", refresh=True)
+    read(current, "second", refresh=False)
+    state["_molecular_database_user"]["id"] = "b"
+    read(current, "second", refresh=False)
+    current["name"] = "Peer"
+    read(current, "second", refresh=False)
+    key = "settings-recent-reports"
+    scope, start, data = state[key]
+    state[key] = (scope, start - 16, data)
+    read(current, "second", refresh=False)
+    assert snapshot.call_count == 6
+
+
 def test_an_unrelated_peer_cannot_supply_a_report(monkeypatch):
     monkeypatch.setattr(health.transport, "node_request", lambda *a, **k: report(node_id="wrong"))
     assert health._peer({"id": "expected", "url": "http://example.invalid"}) == {}

@@ -16,6 +16,54 @@ _TASKS = (
 )
 
 
+_HELP = {
+    "Projects": ("Find your class", "Choose your project in the sidebar. If your instructor published an "
+                 "exercise, open its instructions and choose **Open exercise dataset** when available."),
+    "Datasets": ("Choose your inputs", "Preview a member to check its version. Tick the rows you need, "
+                 "then open the selection to review the count and choose a destination. "
+                 "Checks can include rows on other pages."),
+    "All tools": ("Find a tool", "Choose a tool for one task. Open its tile to review the required inputs. "
+                  "You can also start from selected rows in **Datasets** to see compatible options."),
+    "Workflow setup": ("Before you submit", "Check the project, input names and number of records. After "
+                       "submitting, follow the run in **My Results**. Check there before submitting again."),
+    "Pipelines": ("Review a workflow", "Start from a template or open a draft. Double-click a step to review "
+                  "it. Choose **Run** to check the connected inputs and workload before **Run pipeline**."),
+    "My runs": ("Find a run", "Search by name or run ID. **Needs attention** helps you find incomplete work. "
+                "Refresh before retrying. On shared workstations, check **History** for older records."),
+    "Job details": ("Check the outcome", "Review any warnings and open individual steps if available. "
+                    "Choose the outputs you want to keep. A completed run can include failed items."),
+    "Results follow-up": ("Continue with selected records", "Check the source, selected count and project "
+                           "before confirming a follow-up. Return to the original run to change the selection."),
+    "Data Browser": ("Compare saved outputs", "Open **Explore** to browse saved measurements. "
+                     "Use a shortlist to keep a selection. Look in **My Results** for the original run."),
+    "Account": ("Check your account", "Use your own account. On a shared computer, sign out when you finish. "
+                "If your course is missing, ask your instructor to check project membership."),
+    "Settings": ("Check a workstation", "Open **Overview** for free space and agent reports. "
+                 "Use **Check queues** for current work across apps. A missing report means the state is unknown."),
+}
+
+
+def studio_guide(page):
+    """Local help without navigating, rerunning the page or changing a selection."""
+    title, tip = _HELP.get(page, ("Find your way", "Open **Projects** to find your course and recent work."))
+    with st.popover("Studio guide", icon=":material/help_outline:", key="studio-guide", width="stretch"):
+        st.markdown(f"**{title}**")
+        st.markdown(tip)
+        with st.expander("Try an example without running a job"):
+            st.markdown("In **Projects**, choose **Getting started** if the welcome panel is hidden. "
+                        "Open **Try a guided example → Preview example data**. Review the two records. "
+                        "You can close the preview without saving.")
+        with st.expander("Where does my work go?"):
+            st.markdown("**Datasets** holds reusable inputs. **Tools** runs one task and **Pipelines** "
+                        "connects steps.\n\n**My Results** tracks your runs. Use **Save to Data Browser** "
+                        "on supported results to compare selected outputs later.")
+        with st.expander("Missing a project or dataset?"):
+            st.markdown("Check **Current project**, clear the search and review the filters. "
+                        "Ask your instructor to check both project membership and dataset sharing. "
+                        "A project link alone does not grant access.")
+        st.caption("On a shared computer, sign out when you finish.")
+
+
 def _start(page, user, pid, *, example=False):
     state = st.session_state
     state["project-origin"] = (user["id"], pid, "directory")

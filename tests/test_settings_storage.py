@@ -50,6 +50,24 @@ def test_known_locations_are_reusable_but_files_never_move(folders):
     assert not (target / "database").exists()
 
 
+def test_volume_report_counts_shared_space_once_and_never_uses_missing_parent(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+
+    def usage(path):
+        calls.append(path)
+        return SimpleNamespace(total=1100 * 2**30, free=50 * 2**30, used=950 * 2**30)
+
+    monkeypatch.setattr(storage.shutil, "disk_usage", usage)
+    volumes = storage.volume_report(tmp_path, tmp_path / "absent", system=tmp_path)
+    assert calls == [tmp_path]
+    assert volumes == [dict(locations=["System", "Studio"], free=50 * 2**30, available_percent=5, low=True),
+                       dict(locations=["Results"], free=None)]
+    assert str(tmp_path) not in str(volumes) and not (tmp_path / "absent").exists()
+    assert storage.free_space(None) == "Unavailable" and storage.free_space(2**40) == "1.0 TiB"
+
+
 def test_folder_validation_and_late_changes(folders):
     home, saved = folders
     folder = home / "other"
@@ -106,6 +124,42 @@ def test_shared_history_uses_my_results_categories_without_read_side_effects(fol
     assert counts == {"Migrated": 1, "Retired": 1, "Test": 1, "Unavailable": 1}
     with replica.db() as db:
         assert db.execute("SELECT count(*) FROM records").fetchone()[0] == 2
+
+
+def test_local_status_matches_only_owning_node_and_never_creates_a_missing_index(folders):
+    home, saved = folders
+    run = index(saved)
+    root = run.parent.parent
+    catalog = job_catalog.catalog_path()
+    with sqlite3.connect(catalog) as db:
+        db.execute("UPDATE jobs SET status='running',hidden=1,owner_id=NULL")
+    cluster = config.home()
+    row, = storage.local_activity(catalog, root, cluster=cluster)
+    assert row["Shared record"] == "Unchecked" and row["Hidden"] == row["No owner ID"] == 1
+    assert not (cluster / "node-id").exists()
+    local = config.identity()
+    assert storage.local_activity(catalog, root, cluster=cluster) == [row]
+    assert not (cluster / "coordinator.sqlite3").exists()
+    store = Store()
+    job = dict(task_group=run.parent.name, run_id=run.name, status="running")
+    store.heartbeat(store.enroll("Other")["node_id"], {}, [job])
+    assert storage.local_activity(catalog, root, cluster=cluster) == [row | {"Shared record": "No match"}]
+    store.enroll("Local", local)
+    store.heartbeat(local, {}, [job])
+    assert storage.local_activity(catalog, root, cluster=cluster) == [row | {"Shared record": "Found"}]
+    assert storage.local_activity(catalog, home, cluster=cluster) == []
+
+
+def test_recorded_status_includes_hidden_and_separates_folder_state(folders):
+    store = Store()
+    node = store.enroll("Local")["node_id"]
+    jobs = [dict(task_group="task", run_id=str(i), status=status, hidden=i == 0)
+            for i, status in enumerate(("paused", "queued", "completed"))]
+    store.heartbeat(node, {}, jobs)
+    store.heartbeat(node, {}, jobs[1:], known_references=["task/1", "task/2"])
+    rows = storage.recorded_activity(config.home() / "coordinator.sqlite3")
+    assert [(r["Last status"], r["Folder"], r["Hidden"]) for r in rows] == [
+        ("Paused", "Missing", 1), ("Queued", "Present", 0)]
 
 
 def test_snapshot_sets_exclude_links_and_require_readable_schema(tmp_path):
