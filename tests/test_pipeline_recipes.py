@@ -65,6 +65,8 @@ def _review_rows(graph):
 
 def test_mixed_comparison_reuses_both_inputs_and_only_selected_chains(prepared):
     from mn_molecular_design_studio.engine.workflow_engine.workflows import design
+    from mn_molecular_design_studio.pipeline_execution_review import connected_sources
+    from mn_molecular_design_studio.pipeline_run_preview import step_labels
 
     graph = prepared("compare_docking_cofolding")
     by_kind = {n["data"]["kind"]: n for n in graph["nodes"]}
@@ -86,6 +88,29 @@ def test_mixed_comparison_reuses_both_inputs_and_only_selected_chains(prepared):
         "tile_docking_unidock_pro": "2 compounds", "tile_docking_rosetta_ligand": "2 compounds",
         "af3": "2 sequence–compound pairs",
     }
+    labels = step_labels(graph)
+    routes = {key: destinations for key, _, destinations in connected_sources(rows, labels)}
+    assert set(routes) == {by_kind[k]["id"] for k in ("target", "compound_set_input")}
+    assert set(routes[by_kind["target"]["id"]]) == {
+        "Uni-Dock Pro", "RosettaLigand", "AlphaFold3 (sequence from structure)"}
+    assert set(routes[by_kind["compound_set_input"]["id"]]) == {"Uni-Dock Pro", "RosettaLigand", "AlphaFold3"}
+    compute = {r.data["kind"]: r.compute for r in rows if r.main}
+    assert "CPU only" in compute["tile_docking_rosetta_ligand"]
+    assert "1 GPU" in compute["tile_docking_unidock_pro"] and "1 GPU" in compute["af3"]
+
+
+def test_empty_template_points_to_the_input_instead_of_reporting_a_missing_file(monkeypatch, tmp_path):
+    from mn_molecular_design_studio.pipeline_execution_review import connected_sources
+    from mn_molecular_design_studio.pipeline_run_preview import step_labels
+
+    monkeypatch.setattr(graphs, "app_home", lambda: tmp_path)
+    graph = graphs.use_shared_pipeline_template("compare_docking_cofolding")
+    rows = _review_rows(graph)
+    assert not list(connected_sources(rows, step_labels(graph)))
+    dock = next(r for r in rows if r.data["kind"] == "tile_docking_rosetta_ligand")
+    assert dock.inputs == "Target Structure + Compound set"
+    assert [selection.summary for _, selection in dock.connections] == [
+        "Load a target structure before running the pipeline.", "Choose an available compound set."]
 
 
 def test_collection_counts_and_single_segment_constraint(prepared):

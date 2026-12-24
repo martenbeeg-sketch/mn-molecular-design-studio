@@ -8,7 +8,7 @@ from mn_molecular_design_studio.batching import batch_plan
 from mn_molecular_design_studio.pipeline_blocks import block_action
 from mn_molecular_design_studio.pipeline_canvas_preview import preview_facts
 from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG
-from mn_molecular_design_studio.pipeline_run_preview import Selection, run_input_preview
+from mn_molecular_design_studio.pipeline_run_preview import Selection, run_input_preview, step_labels
 
 
 @dataclass(frozen=True)
@@ -25,6 +25,8 @@ class ReviewRow:
     batch: str
     work: str
     note: str = ""
+    compute: str = ""
+    partition: str = ""
 
 
 def quantity(n, noun, plural=None):
@@ -34,6 +36,60 @@ def quantity(n, noun, plural=None):
 def _sources(step, handle=None):
     return [s["id"] for key, route in step["inputs"].items() if handle is None or key == handle
             for s in route["sources"] if s["enabled"] and not s["feedback"]]
+
+
+def connected_sources(rows, labels):
+    """List each selected source once. Follow molecular assembly to the receiving tools."""
+    from .pipeline_molecule_inputs import STRUCTURE_SEQUENCE, target_sequence_source
+
+    consumers = {}
+    for row in rows:
+        if row.step["status"] in {"Disabled", "Reusing results"}:
+            continue
+        for parent in set(_sources(row.step)):
+            consumers.setdefault(parent, []).append(row)
+    for row in rows:
+        kind = row.data["kind"]
+        if (row.step["issues"] or row.step["status"] in {"Disabled", "Reusing results"}
+                or block_action(kind)[1] != "source" or _sources(row.step)):
+            continue
+        detail = row.inputs
+        if row.selection and row.selection.unavailable:
+            detail = "Preview unavailable"
+        elif kind not in {"active_library", "active_seed", "cofold_input"} and row.selection:
+            detail = row.selection.summary
+            if kind in {"sequence_set_input", "structure_set_input"} and row.selection.labels:
+                names = row.selection.labels
+                detail += " · " + ", ".join(names[:2])
+                if len(names) > 2:
+                    detail += f" +{len(names) - 2:,} more"
+        recipients = []
+        for child in consumers.get(row.node_id, ()):
+            if child.data["kind"] == "cofold_input" and consumers.get(child.node_id):
+                wired = {key for key in child.step["inputs"] if _sources(child.step, key)}
+                derived = (row.node_id in _sources(child.step, "target") and
+                           target_sequence_source(child.data["params"], wired) == STRUCTURE_SEQUENCE)
+                recipients.extend(labels[tool.node_id] + (" (sequence from structure)" if derived else "")
+                                  for tool in consumers[child.node_id])
+            else:
+                recipients.append(labels[child.node_id])
+        yield row.node_id, detail, list(dict.fromkeys(recipients))
+
+
+def _partition(plan):
+    """Explain a known split without guessing the output size of upstream steps."""
+    size = plan.get("items_per_batch")
+    total = plan.get("total_items") or plan.get("attempts_per_input") or plan.get("candidates")
+    if not size or not total or not plan.get("expected_jobs"):
+        return ""
+    split = batch_plan(total, size)
+    count = split["batch_count"]
+    if count != plan["expected_jobs"] or count < 2:
+        return ""
+    last = split["last_batch_items"]
+    if size == last:
+        return f"{count:,} batches of {size:,}"
+    return f"{quantity(count - 1, 'batch', 'batches')} of {size:,} and a final batch of {last:,}"
 
 
 def overview(rows):
@@ -65,26 +121,24 @@ def _batch(step, data, settings, inherited):
     return "Native" if NODE_CATALOG[data["kind"]]["workflow"] else "—"
 
 
-def _work(node_id, data, step, selection, facts, forecast, nodes, policy, inherited):
+def _work(node_id, data, step, selection, facts, forecast, nodes, policy, inherited, labels):
     kind, params = data["kind"], data["params"]
     sources = _sources(step)
     source = quantity(len(sources), "source") if sources else "—"
-    if len(sources) == 1:
-        source = nodes[sources[0]]["label"]
+    if 1 <= len(sources) <= 2:
+        source = " + ".join(labels[key] for key in sources)
     if step["status"] in {"Disabled", "Reusing results"}:
         return "—", "—", "Disabled" if step["status"] == "Disabled" else "Reuse saved run", ""
     batch = _batch(step, data, policy, inherited)
     if step["issues"]:
-        return selection.summary if selection else source, batch, step["status"], ""
+        return source if sources else "Check input", batch, step["status"], ""
     if selection and selection.unavailable:
-        return source, "—", "Preview unavailable", ""
+        return source, batch, "Preview unavailable", ""
     card = facts.get(node_id, {})
     if kind == "active_docking":
-        seeds = _sources(step, "seed")
-        size = params.get("worker_batch_size")
-        count = nodes[seeds[0]]["params"].get("sample_size") if len(seeds) == 1 else None
-        if count and size:
-            jobs = batch_plan(count, size)["batch_count"]
+        initial = forecast.get(node_id, {})
+        if count := initial.get("total_items"):
+            jobs = initial["expected_jobs"]
             return (quantity(count, "compound"), batch, quantity(jobs, "batch", "batches") + " · round 1",
                     "First round at the requested sample size. Later rounds depend on selection and stopping rules.")
     if kind in {"results", "active_results"}:
@@ -96,20 +150,21 @@ def _work(node_id, data, step, selection, facts, forecast, nodes, policy, inheri
         if kind == "active_seed":
             inputs = quantity(params["sample_size"], "centroid")
         return inputs, "—", "Assemble inputs" if kind == "cofold_input" else "Load input", ""
+    plan = forecast.get(node_id, {})
+    jobs = plan.get("expected_jobs")
     if selection and selection.expected_samples is not None:
         return (selection.summary.partition(" · ")[0], batch,
-                quantity(selection.expected_samples, "sample") + " requested", "")
-    plan = forecast.get(node_id, {})
+                quantity(selection.expected_samples, "sample") + " requested",
+                quantity(jobs, "planned job") if jobs else "")
     inputs = source
     if card.get("counts") and card["counts"][0].endswith(" in"):
         inputs = card["counts"][0].removesuffix(" in")
     if _preserve_sequences(data):
         return inputs, "—", "Keep sequences", "This step passes the sequences through without a new job."
-    jobs = plan.get("expected_jobs")
     if jobs:
         work = quantity(jobs, "batch", "batches") if plan.get("items_per_batch") else quantity(jobs, "job")
         if plan.get("prediction_outputs"):
-            work = quantity(plan["prediction_outputs"], "prediction")
+            return inputs, batch, quantity(plan["prediction_outputs"], "prediction"), quantity(jobs, "planned job")
         return inputs, batch, work, ""
     # Only a direct assessment -> evaluation can use this estimate. A filter,
     # merge or a different producer could change cardinality arbitrarily.
@@ -120,7 +175,7 @@ def _work(node_id, data, step, selection, facts, forecast, nodes, policy, inheri
                 and NODE_CATALOG[kind]["category"] == "Analysis"):
             estimate = batch_plan(count, policy["batch_size"])["batch_count"]
             return (source, batch, "≈ " + quantity(estimate, "batch", "batches"),
-                    f"Estimate assumes one eligible candidate per compound from {nodes[parent]['label']}. "
+                    f"Estimate assumes one eligible candidate per compound from {labels[parent]}. "
                     "The actual batch count depends on the results.")
     if kind in {"active_train", "active_predict"}:
         return inputs, batch, "Per round", ""
@@ -135,6 +190,10 @@ def _preserve_sequences(data):
 
 
 def resource_summary(data, step, policy):
+    return _resource_labels(data, step, policy)[1]
+
+
+def _resource_labels(data, step, policy):
     """Describe the request per job. Availability and actual placement are decided later."""
     from mn_molecular_design_studio.engine.workflow_engine.core.gpu import workflow_gpu_count
     from mn_molecular_design_studio.native_execution import prediction_engine
@@ -143,13 +202,13 @@ def resource_summary(data, step, policy):
 
     kind, params = data["kind"], data["params"]
     if not data.get("enabled", True) or data.get("retained_run_dir") or _preserve_sequences(data):
-        return "No new job"
+        return "—", "No new job"
     if kind == "active_docking":
         gpu = params.get("engine") in {"UniDock Pro", "GNINA", "AutoDock-GPU"}
-        return "GPU docking workers" if gpu else "CPU docking workers"
+        return ("GPU workers", "GPU docking workers") if gpu else ("CPU workers", "CPU docking workers")
     workflow = NODE_CATALOG[kind]["workflow"]
     if not workflow:
-        return ""
+        return "—", ""
     params = params.get("workflow_parameters") or params
     tile = TILES.get(kind)
     sharded = step["editor"] and policy["mode"] == "sharded"
@@ -163,23 +222,27 @@ def resource_summary(data, step, policy):
            or workflow == "ligand.docking.redock_assess" and params.get("engine") == "rosetta_ligand"
            or (tile and tile.cpu) or params.get("use_gpu") is False or device in {"cpu", "none"})
     parts = [quantity(cores, "CPU core")]
+    short = quantity(cores, "core")
     if not cpu:
         engine = prediction_engine(kind)
         try:
             count = workflow_gpu_count(workflow, {**params, "engine": engine} if engine else params)
         except (ValueError, KeyError):
-            return "GPU requirements depend on the tool settings."
+            return "Check settings", "GPU requirements depend on the tool settings."
         if device and str(device) not in {"auto", "any", "all"}:
             parts.append(f"GPU selection · {device}")
+            short += f" · GPU {device}"
         else:
             parts.append(quantity(count, "GPU") + " assigned automatically")
+            short += " · " + quantity(count, "GPU")
         if policy["min_vram_gb"]:
             parts.append(f"{policy['min_vram_gb']:g} GiB minimum free VRAM")
     else:
         parts.append("CPU only")
+        short += " · CPU only"
     if sharded and policy.get("ram_gb"):
         parts.append(f"{policy['ram_gb']:g} GiB RAM")
-    return " · ".join(parts)
+    return short, " · ".join(parts)
 
 
 def setting_values(data):
@@ -241,6 +304,7 @@ def execution_rows(review, *, read_path, names):
         return []
     graph = review.plan["graph"]
     nodes = {node["id"]: node["data"] for node in graph["nodes"]}
+    labels = step_labels(graph)
     facts, forecast = preview_facts(review, read_path=read_path, names=names)
 
     def checked_path(value, formats):
@@ -257,8 +321,17 @@ def execution_rows(review, *, read_path, names):
         main = bool(NODE_CATALOG[kind]["workflow"] or kind == "active_docking")
         policy = candidate_execution.node_policy(graph, {"kind": kind} if step["editor"] == "pipeline" else data)
         inherited = candidate_execution.evaluation_batch_source(graph, data)
-        values = _work(node_id, data, step, selection, facts, forecast, nodes, policy, inherited)
+        if kind == "active_docking" and step["status"] not in {"Disabled", "Reusing results"} and not step["issues"]:
+            seeds = _sources(step, "seed")
+            count = nodes[seeds[0]]["params"].get("sample_size") if len(seeds) == 1 else None
+            size = data["params"].get("worker_batch_size")
+            if count and size:
+                split = batch_plan(count, size)
+                forecast[node_id] = dict(split, expected_jobs=split["batch_count"])
+        values = _work(node_id, data, step, selection, facts, forecast, nodes, policy, inherited, labels)
+        compute, resources = _resource_labels(data, step, policy)
         rows.append(ReviewRow(node_id, data, step, selection, connections,
                               tuple(facts.get(node_id, {}).get("settings", ())),
-                              resource_summary(data, step, policy), main, *values))
+                              resources, main, *values, compute=compute,
+                              partition=_partition(forecast.get(node_id, {}))))
     return rows

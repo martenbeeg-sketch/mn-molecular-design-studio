@@ -2045,6 +2045,7 @@ def _show_pipeline_versions(prefix, owner_id, project_id, graph, draft, submit_a
 def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_available, owner_id=None,
                                search_jobs=None, *, level=ADVANCED):
     from mn_molecular_design_studio.cluster.ui import _job_details_reference
+    from mn_molecular_design_studio.calculation_ui import placement_summary
     from mn_molecular_design_studio.cluster.workstation_access import automatic_graph
     from mn_molecular_design_studio.grouped_dataset_inputs import FIELD as GROUPED_INPUTS
     from mn_molecular_design_studio.pipeline_graph import SCREENING_STAGES
@@ -2089,7 +2090,8 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
     show_problems(prefix, review, graph, _open_node_editor, _locate_connections)
     reuse_summary = show_review(prefix, project_id, graph, review, _open_node_editor, reuse=reuse,
                                 owner_id=owner_id, search_jobs=search_jobs, basic=level == BASIC)
-    with st.container(border=True):
+    with st.container(border=True, gap="small"):
+        st.caption("Placement · " + placement_summary(local=saved_docking_input))
         if execution_available and owner_id:
             show_workstations(prefix, owner_id)
         if screen:
@@ -2119,11 +2121,15 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
             saved_check = {}
         check = saved_check.get("result") or {}
         readiness = st.container()
+        if not review.ready:
+            st.caption("Resolve the items above to enable Check readiness and Run pipeline.")
+        elif not project_id:
+            st.caption("Select a project above to enable Check readiness and Run pipeline.")
         if project_id:
-            st.caption("When you run this pipeline, project members can see the run and its included inputs.")
+            st.caption("Project members can see this run and its included inputs after submission.")
         with st.container(horizontal=True, vertical_alignment="center"):
             if not screen:
-                st.button("View run settings" if level == BASIC else "Pipeline settings", key=prefix + "-run-resources", on_click=st.session_state.update,
+                st.button("View run settings" if level == BASIC else "Batch sizes and resources", key=prefix + "-run-resources", on_click=st.session_state.update,
                           args=({prefix + "-resources-open": True},))
             st.space("stretch")
             check_requested = st.button("Check readiness", key=prefix + "-preflight", disabled=not available,
@@ -2143,7 +2149,9 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
                 check = {"error": validation_message(exc)}
             st.session_state[check_key] = {"signature": signature, "result": check}
         with readiness:
-            show_readiness(check)
+            if available and not check:
+                st.caption("Check readiness verifies inputs without starting jobs. Run pipeline submits the checked setup.")
+            show_readiness(check, graph=graph, prefix=prefix, open_editor=_open_node_editor)
         if available and run_requested and check.get("valid"):
             try:
                 with st.spinner("Queueing pipeline…"):

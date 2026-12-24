@@ -73,15 +73,14 @@ class PipelineReview:
 
 def step_labels(graph):
     """Keep repeated steps numbered as on the canvas even if the run order differs."""
-    counts = Counter(node["data"]["label"] for node in graph["nodes"])
-    if len(counts) == len(graph["nodes"]):
-        return {node["id"]: node["data"]["label"] for node in graph["nodes"]}
+    labels = {node["id"]: node["data"].get("label") or NODE_CATALOG[node["data"]["kind"]]["label"]
+              for node in graph["nodes"]}
+    counts = Counter(labels.values())
     seen = Counter()
-    labels = {}
-    for node in graph["nodes"]:
-        label = node["data"]["label"]
-        seen[label] += 1
-        labels[node["id"]] = f"{label} · {seen[label]}" if counts[label] > 1 else label
+    for key, label in labels.items():
+        if counts[label] > 1:
+            seen[label] += 1
+            labels[key] = f"{label} · {seen[label]}"
     return labels
 
 
@@ -289,6 +288,8 @@ def _selection(labels, unit, *, source=""):
     labels = tuple(labels)
     count = len(labels)
     summary = f"{count:,} {unit}{'' if count == 1 else 's'}"
+    if source and source.endswith(" · " + summary):
+        return Selection(source, labels)
     return Selection(f"{summary} · {source}" if source else summary, labels)
 
 
@@ -451,6 +452,8 @@ def run_input_preview(plan, *, read_path, expand_predictions, steps=None, names=
             selection = Selection("Input details are unavailable in this preview. Check the source or step settings.",
                                   unavailable=True)
 
+        if steps and steps[node_id]["issues"] and not connections and (not selection or selection.unavailable):
+            selection = Selection(steps[node_id]["issues"][0])
         if selection and len(spec["outputs"]) == 1 and (output or not connections or data.get("retained_run_dir")):
             outputs[node_id] = {spec["outputs"][0]["id"]: (output, selection)}
         if kind in {"results", "active_results"}:
