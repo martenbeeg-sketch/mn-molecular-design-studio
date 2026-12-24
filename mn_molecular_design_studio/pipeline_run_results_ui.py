@@ -7,6 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from mn_molecular_design_studio import pipeline_run_results
+from mn_molecular_design_studio.pipeline_display import prediction_label, recorded_predictions, step_labels
 from mn_molecular_design_studio.cluster import config
 from mn_molecular_design_studio.data_browser_table import table_csv
 from mn_molecular_design_studio.result_details_ui import render_result_details, result_field_label
@@ -232,15 +233,14 @@ def _render_saved_inputs(run_dir, execution, step_id, key):
 
 def _branch_rows(records, graph, key):
     """Use only the recorded source in the submitted graph. Tools may repeat."""
-    labels = {n["id"]: n["data"].get("label") or n["id"] for n in graph.get("nodes", [])}
+    labels = step_labels(graph)
+    for node in graph.get("nodes", []):
+        labels.setdefault(node["id"], node["id"])
     sources = [r["source_node"] if r["source_node"] in labels else "" for r in records]
     counts = Counter(sources)
     if not any(counts):
         return [("", r) for r in records]
     names = {source: labels.get(source, "Unrecorded source") for source in counts}
-    duplicates = Counter(names.values())
-    names = {source: f"{name} · {i}" if duplicates[name] > 1 else name
-             for i, (source, name) in enumerate(names.items(), 1)}
     chosen = []
     if len(counts) > 1:
         chosen = st.pills("Compare branches", list(counts), selection_mode="multi", key=key+"-branches",
@@ -461,15 +461,17 @@ def _job_assignments(state, parent_ref, run_dir, label, key):
             st.caption(" · ".join(parts))
 
 
-def _recorded_inputs(graph, execution, selected):
+def _recorded_inputs(graph, execution, selected, key):
     from pathlib import Path
 
-    names = {node["id"]: node.get("data", {}).get("label") for node in graph.get("nodes") or []}
+    names = step_labels(graph)
     states = execution.get("nodes") or {}
     parents = [e["source"] for e in graph.get("edges") or [] if e.get("target") == selected and not e.get("loop_back")]
     shown = False
-    for node in parents or [selected]:
+    sources = []
+    for node in dict.fromkeys(parents or [selected]):
         output = (states.get(node) or {}).get("output") or {}
+        sources.append(output)
         records = output.get("structure_paths") or output.get("sequence_set") or []
         if records:
             labels = [str(item.get("name") or "Sequence") if isinstance(item, dict) else Path(str(item)).name
@@ -480,11 +482,19 @@ def _recorded_inputs(graph, execution, selected):
             shown = True
         elif node != selected and names.get(node):
             st.text("From " + names[node])
-            if output.get("molecule_task"):
-                tasks = (((states.get(selected) or {}).get("execution_specification") or {}).get(
-                    "effective_parameters") or {}).get("tasks")
-                if isinstance(tasks, list) and tasks:
-                    st.caption(f"{len(tasks):,} recorded prediction inputs")
+            shown = True
+    tasks, noun = recorded_predictions(states.get(selected) or {}, sources)
+    if tasks:
+        unit = "prediction input" if noun == "input" else noun
+        st.caption(f"{len(tasks):,} recorded {unit}{'' if len(tasks) == 1 else 's'}")
+        page_size = 12
+        pages = (len(tasks) + page_size - 1) // page_size
+        page = st.number_input("Input page", 1, pages, key=key + "-input-page") if pages > 1 else 1
+        start = (page - 1) * page_size
+        labels = [prediction_label(task) or f"Input {i}"
+                  for i, task in enumerate(tasks[start:start + page_size], start + 1)]
+        st.text(" · ".join(labels))
+        shown = True
     return shown
 
 
@@ -498,7 +508,7 @@ def render_step_details(step, parent_ref, graph, execution, run_dir, user_id, ke
     parts = [step.get("result_label"), step.get("output_summary")]
     st.caption(" · ".join([caption, *dict.fromkeys(part for part in parts if part and part != label)]))
     _job_assignments(state, parent_ref, run_dir, label, key + "-" + selected)
-    shown_inputs = _recorded_inputs(graph, execution, selected)
+    shown_inputs = _recorded_inputs(graph, execution, selected, key + "-" + selected)
     if selection := step.get("refold_selection"):
         st.caption(f"{selection['selected_models']:,} of {selection['input_models']:,} models sent downstream.")
         if selection["unranked_inputs"]:
@@ -506,7 +516,9 @@ def render_step_details(step, parent_ref, graph, execution, run_dir, user_id, ke
         if selection["missing_structure_inputs"]:
             st.warning(f"{selection['missing_structure_inputs']:,} inputs had no available structure.")
     reason = step_reason(graph, execution, step)
-    if step["error"]:
+    if step["status"] == "blocked" and step["error"] == "An upstream step failed." and reason:
+        st.warning(reason)
+    elif step["error"]:
         st.error(str(step["error"]))
     elif reason:
         st.info(reason)
@@ -629,7 +641,10 @@ def render_monitor(row, graph, component, diagnostics, user_id, submit_api=None,
             st.success("Recovery queued. Successful work stays with this run.")
         recovery_controls({**row, "status": current}, graph, execution, user_id, submit_api, can_submit=can_submit)
         if not monitor["cards"]:
-            st.info("Waiting for the controller to record the submitted steps.")
+            if current in TERMINAL:
+                st.info("No steps were recorded for this run. Open results to review its files and logs.")
+            else:
+                st.info("Waiting for the controller to record the submitted steps.")
             return
         with st.container(horizontal=True, vertical_alignment="center"):
             st.caption(monitor["summary"])

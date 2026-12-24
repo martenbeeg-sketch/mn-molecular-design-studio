@@ -3024,8 +3024,10 @@ def _render_workflow_setup() -> None:
 
 
 def _render_pipelines() -> None:
-    # Keep the canvas and both setup screens on the same revision in editable checkouts.
-    for module in ("pipeline_run_preview", "pipeline_execution_review", "calculation_ui", "pipeline_run_review_ui"):
+    # Keep setup and the submitted run views on the same revision in editable checkouts.
+    for module in ("pipeline_display", "pipeline_run_preview", "pipeline_execution_review", "calculation_ui",
+                   "pipeline_run_review_ui",
+                   "pipeline_run_results", "pipeline_monitor", "pipeline_recovery", "pipeline_run_results_ui"):
         reload_on_change(importlib.import_module("mn_molecular_design_studio." + module))
     from mn_molecular_design_studio import pipeline_node_ui, pipeline_graph_ui
     from mn_molecular_design_studio.cluster.service import shared_jobs
@@ -6102,8 +6104,8 @@ def _render_job_details() -> None:
                 except (OSError, ValueError, sqlite3.Error, transport.ClusterUnavailable):
                     pass
             render_pipeline_steps(reference, job, saved_graph, execution, linked, run_dir=run_dir, user_id=CURRENT_USER["id"])
-            labels = {node["id"]: (node.get("data") or {}).get("label") or node["id"]
-                      for node in saved_graph.get("nodes", [])}
+            from mn_molecular_design_studio.pipeline_display import step_labels
+            labels = step_labels(saved_graph)
             for node_id, state in states.items():
                 workers = state.get("worker_nodes") or []
                 if workers:

@@ -537,6 +537,8 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 .run-card[data-tone="active"] { --state:#397cc1; }
 .run-card[data-tone="issue"] { --state:#c95f28; }
 .run-card button {
+  /* Read-only React Flow nodes disable pointer events. Keep just the inspector button active. */
+  pointer-events:auto;
   display:flex; flex-direction:column; gap:3px; padding:8px 13px; width:100%; height:100%;
   color:var(--studio-ink); background:var(--studio-surface); border:1px solid var(--studio-border);
   border-left:4px solid var(--state); border-radius:10px; text-align:left; font-size:14px;
@@ -547,6 +549,10 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline-color:
 .run-card strong { font-size:15px; }
 .run-state { color:var(--state); font-weight:600; }
 .run-count { font-variant-numeric:tabular-nums; }
+.run-card .run-count:last-child {
+  display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
+  white-space:normal; overflow-wrap:anywhere; line-height:16px;
+}
 .run-card progress { width:100%; height:6px; accent-color:var(--state); }
 .run-card .react-flow__handle { background:var(--state); width:8px; height:8px; border:1px solid var(--studio-field); }
 

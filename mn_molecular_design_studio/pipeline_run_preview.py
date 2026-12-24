@@ -1,10 +1,11 @@
 """Read-only summaries of the inputs selected for a pipeline run."""
 from __future__ import annotations
 
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
+from mn_molecular_design_studio import pipeline_display
 from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG, PipelineIssue, inspect_graph, is_screening_graph
 from mn_molecular_design_studio.pipeline_molecule_inputs import (
     molecular_task, sequence_collection, structure_collection, target_sequence_source,
@@ -73,15 +74,7 @@ class PipelineReview:
 
 def step_labels(graph):
     """Keep repeated steps numbered as on the canvas even if the run order differs."""
-    labels = {node["id"]: node["data"].get("label") or NODE_CATALOG[node["data"]["kind"]]["label"]
-              for node in graph["nodes"]}
-    counts = Counter(labels.values())
-    seen = Counter()
-    for key, label in labels.items():
-        if counts[label] > 1:
-            seen[label] += 1
-            labels[key] = f"{label} · {seen[label]}"
-    return labels
+    return pipeline_display.step_labels(graph, NODE_CATALOG)
 
 
 def _input_routes(graph, nodes):
@@ -378,15 +371,7 @@ def _prediction_selection(kind, params, inputs, name, read_path):
     request = node_request(kind, params, source, name)["parameters"]
     tasks = request.get("tasks")
     if tasks:
-        labels = []
-        for task in tasks:
-            label = task["name"]
-            compound = task.get("compound_name")
-            if compound and label.endswith(f"_{compound}"):
-                label = f"{label.removesuffix(f'_{compound}')} + {compound}"
-            elif label == "cofold_task":
-                label = compound or "Configured molecules"
-            labels.append(label)
+        labels = [pipeline_display.prediction_label(task) or "Prediction input" for task in tasks]
         unit = "sequence–compound pair" if source["molecule_task"].get("compound_set_file") else "prediction input"
         selection = _selection(labels, unit)
         samples = request["samples"]

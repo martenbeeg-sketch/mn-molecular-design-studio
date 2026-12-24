@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from mn_molecular_design_studio.engine.workflow_engine.core import jobs
+from mn_molecular_design_studio.pipeline_display import step_labels
 
 
 def _version(state):
@@ -21,7 +22,8 @@ def recovery_plan(graph, state):
             edge.get("loop_back") for edge in graph.get("edges", [])):
         raise ValueError("Grouped runs, shared campaigns and screening loops need a new run.")
     steps = state.get("nodes") or {}
-    labels = {n["id"]: n["data"].get("label") or n["id"] for n in graph.get("nodes", [])}
+    names = step_labels(graph)
+    labels = {n["id"]: names.get(n["id"], n["id"]) for n in graph.get("nodes", [])}
     if set(steps) != set(labels):
         raise ValueError("The controller did not finish recording all steps.")
     failed, keep, blocked, batches = [], [], [], []
