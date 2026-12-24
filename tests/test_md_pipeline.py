@@ -756,3 +756,27 @@ _render_md_analysis_summary(st, {summary!r}, run_root=Path({str(output.parents[1
         app.selectbox(key="md-results-trajectory-plot").select(selected).run()
         assert not app.exception
         assert len(app.get("arrow_vega_lite_chart")) + len(app.get("vega_lite_chart")) == 1
+
+
+def test_open_gbsa_shared_trajectory_picker_accepts_only_one_segment(md_selections, monkeypatch):
+    from mn_molecular_design_studio import md_source_ui
+
+    monkeypatch.setattr(md_source_ui, "select_md_result", lambda *a, **k: (md_selections[0], "One segment"))
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph import use_shared_pipeline_template
+from mn_molecular_design_studio.pipeline_graph_ui import _open_node_editor, _show_node_editor
+if "test-graph" not in st.session_state:
+    graph = use_shared_pipeline_template("md_segment_review")
+    st.session_state["test-graph"] = graph
+    _open_node_editor("test", graph["nodes"][0]["id"])
+_show_node_editor("test", owner_id="owner", project_id="project", submit_api=None,
+                  search_jobs=lambda **kwargs: {}, database_user={"id": "owner"}, stage_edits=True)
+""").run()
+    assert not app.exception
+    next(b for b in app.button if b.label == "Import from My Results").click().run()
+    assert not app.exception and "Add to batch" not in [b.label for b in app.button]
+    next(b for b in app.button if b.label == "Use trajectory").click().run()
+    next(b for b in app.button if b.label == "Save step").click().run()
+    assert not app.exception
+    assert app.session_state["test-graph"]["nodes"][0]["data"]["params"] == {**md_selections[0], "md_selections": []}

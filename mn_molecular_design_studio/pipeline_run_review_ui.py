@@ -193,9 +193,11 @@ def show_readiness(check):
 
 def _setup_inputs(prefix, graph, review, rows, open_editor):
     """Offer the actual source editors, including inputs embedded in the first tool."""
+    from .pipeline_graph import accepts_trajectory_batch, consumer_kinds
+
     incoming = {edge["target"] for edge in graph["edges"] if not edge.get("loop_back")}
     sources = [n for n in graph["nodes"] if n["id"] not in incoming and n["data"].get("enabled", True)]
-    labels = {n["id"]: n["data"]["label"] for n in graph["nodes"]}
+    nodes = {n["id"]: n["data"] for n in graph["nodes"]}
     by_id = {row.node_id: row for row in rows}
     screen = {key: detail for _, key, detail, _ in review.screening}
     with st.container(border=True, gap="small"):
@@ -206,6 +208,7 @@ def _setup_inputs(prefix, graph, review, rows, open_editor):
             step = review.steps.get(key, {})
             selected = row.selection if row else None
             detail = screen.get(key) or " ".join(step.get("issues", []))
+            consumers = consumer_kinds(graph, key)
             if data["kind"] == "sequence_set_input" and not data["params"]["sequences"].strip():
                 detail = "Select one or more protein sequences from Datasets."
             elif data["kind"] == "compound_set_input" and not data["params"]["compound_set_file"]:
@@ -214,6 +217,16 @@ def _setup_inputs(prefix, graph, review, rows, open_editor):
                 detail = "Select one or more structures from Datasets."
             elif data["kind"] == "target" and not data["params"]["target_pdb"] and data["params"]["target_input"] == "structure":
                 detail = "Select a structure from Datasets. Connected steps share this target."
+            elif data["kind"] == "molecule_source" and not (
+                    data["params"].get("source_run_dir") or data["params"].get("grouped_inputs")):
+                detail = ("Choose proteins with saved coordinates from Datasets for Foldseek."
+                          if "foldseek" in consumers else "Choose proteins or complexes from Datasets.")
+            elif data["kind"] == "run_source" and not data["params"].get("run_reference") and consumers & {"plip", "posebusters"}:
+                detail = "Select a completed docking run and the poses to check in My Results."
+            elif data["kind"] == "ligand_sdf_input" and not data["params"].get("ligand_sdf"):
+                detail = "Choose the matching ligand SDF from Datasets."
+            elif data["kind"] == "md_source" and not data["params"].get("source_run_dir") and not accepts_trajectory_batch(graph, key):
+                detail = "Choose one production segment and its topology from My Results."
             if not detail and selected:
                 detail = selected.summary
                 if selected.labels:
@@ -227,6 +240,7 @@ def _setup_inputs(prefix, graph, review, rows, open_editor):
                 "target": "Choose structure", "structure_set_input": "Choose structures",
                 "sequence_set_input": "Choose sequences", "compound_set_input": "Choose compounds",
                 "md_source": "Choose MD results", "run_source": "Choose results",
+                "molecule_source": "Choose proteins", "ligand_sdf_input": "Choose ligand",
                 "docked_pose_source": "Choose results", "active_target": "Choose receptor",
             }.get(data["kind"], "Configure input")
             action.button(label, key=prefix + "-setup-input-" + key, width="stretch",
@@ -234,9 +248,10 @@ def _setup_inputs(prefix, graph, review, rows, open_editor):
         for key, step in review.steps.items():
             if key in incoming and step["issues"]:
                 title, value, action = st.columns([1.2, 2.7, 1.3], vertical_alignment="center")
-                title.text(labels[key])
+                title.text(nodes[key]["label"])
                 value.text(" ".join(step["issues"]))
-                action.button("Edit step", key=prefix + "-setup-fix-" + key, width="stretch",
+                label = "Edit docking" if nodes[key]["kind"].startswith("tile_docking_") else "Edit step"
+                action.button(label, key=prefix + "-setup-fix-" + key, width="stretch",
                               on_click=open_editor, args=(prefix, key))
         for issue in review.issues:
             if issue.node_id not in review.steps:

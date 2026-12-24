@@ -201,6 +201,10 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
     if runnable and missing:
         if tile.workflow == "ligand.complex.prepare":
             raise ValueError("Choose a source PDB from Datasets or connect a PDB to Complex Preparation.")
+        if set(missing) <= {"center_x", "center_y", "center_z"}:
+            raise ValueError(f"Set the docking box center for {tile.label}.")
+        if missing == ["ligand_key"] and tile.workflow == "ligand.md.gromacs":
+            raise ValueError("Choose the ligand in the prepared complex for GROMACS.")
         raise ValueError(f"{tile.label} needs {', '.join(missing)}.")
     if runnable and tile.workflow in {
         "ligand.complex.prepare", *OPENMM_MD_WORKFLOWS, "ligand.md.gromacs", "ligand.md.prepare_amber",

@@ -389,3 +389,40 @@ NO_CHARGES
     _use(app, key)
     saved, = app.session_state["params"]["workflow_parameters"]["structure_paths"]
     assert Path(saved).read_bytes() == data
+
+
+def test_foldseek_selection_uses_exact_structure_version_and_excludes_sequence_only(database, monkeypatch):
+    from mn_molecular_design_studio import database_selections
+
+    group = database.create_group(A, "Structures", project_id="project-1")
+    with database.connection() as connection:
+        database._put(connection, group, {**_protein("Example", "ACDE"),
+                      "files": [{"name": "source.pdb", "content": b"coordinates"},
+                                {"name": "other.pdb", "content": b"alternate"}]}, source_key="1")
+    database.import_records(A, [_protein("Sequence only", "KDE")], name="Sequences")
+    structures = inputs.options(database, A, "project-1", "structure")
+    assert len(structures) == 2 and len(inputs.options(database, A, "project-1", "protein")) == 2
+    version = list(structures.values())[1]
+    saved = []
+    monkeypatch.setattr(pipeline, "library", lambda: database)
+    monkeypatch.setattr(database_selections, "freeze_protein_selection", lambda *a, **kw: saved.append(kw))
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_saved_inputs import protein_choice
+snapshot = protein_choice({A!r}, "project-1", "fold", require_structure=True)
+if snapshot and st.button("Save"):
+    snapshot()
+""").run()
+    assert not app.exception
+    assert "PDB or mmCIF" in app.caption[0].value
+    key = "fold-proteins-dataset-picked"
+    app.session_state[key] = {"ids": list(structures)}
+    app.run()
+    assert "one structure version" in app.warning[0].value
+    app.session_state[key] = {"ids": [version["id"]]}
+    app.run()
+    assert not saved
+    next(b for b in app.button if b.label == "Save").click().run()
+    assert not app.exception
+    assert saved == [{"memberships": {version["molecule_id"]: group},
+                      "structures": {version["molecule_id"]: version["id"]}}]

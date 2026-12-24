@@ -245,3 +245,32 @@ def test_nested_workflow_settings_drop_saved_queries_and_keep_engine_and_batch()
     settings = draft["nodes"][-2]["data"]
     assert settings["params"]["workflow_parameters"] == {"engine": "rosetta_ligand"}
     assert settings["execution"]["batch_size"] == 50
+
+
+def test_gallery_short_view_search_and_show_all_include_the_new_recipes(monkeypatch):
+    app = library_app(monkeypatch)
+    prefix = "visual-pipeline-test-template"
+    assert not app.exception
+    assert app.button(key=prefix + "-compare_docking_cofolding")
+
+    def uses():
+        return [b for b in app.button if b.label == "Use template"]
+
+    assert 0 < len(uses()) < len(graphs.SHARED_TEMPLATE_STARTERS)
+    app.segmented_control(key=prefix + "-topic").set_value("All").run()
+    assert len(uses()) == len(graphs.SHARED_TEMPLATE_STARTERS)
+    app.segmented_control(key=prefix + "-topic").set_value("Featured").run()
+    app.text_input(key=prefix + "-search").set_value("OpenGBSA trajectory").run()
+    assert app.segmented_control(key=prefix + "-topic").value == "All"
+    app.button(key=prefix + "-use-md_segment_review").click().run()
+    assert not app.exception
+    assert any("one production segment" in t.value for t in app.text)
+
+
+def test_preview_labels_parallel_steps_without_showing_an_unrelated_variant():
+    from mn_molecular_design_studio.pipeline_templates_ui import diagram
+
+    mixed = diagram(graphs.use_shared_pipeline_template("compare_docking_cofolding"))
+    assert all(f">{title}</text>" in mixed for title in ["RosettaLigand", "Uni-Dock Pro", "AlphaFold3"])
+    docking = diagram(graphs.use_shared_pipeline_template("compare_docking"))
+    assert "AlphaFold3" not in docking

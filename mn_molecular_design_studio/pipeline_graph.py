@@ -2777,6 +2777,17 @@ def inspect_graph(graph):
     return plan, list(dict.fromkeys(problems))
 
 
+def consumer_kinds(graph, source_id):
+    """Direct enabled consumers of a source, for input pickers and validation."""
+    downstream = {edge["target"] for edge in graph["edges"] if edge["source"] == source_id}
+    return {n["data"]["kind"] for n in graph["nodes"]
+            if n["id"] in downstream and n["data"].get("enabled", True)}
+
+
+def accepts_trajectory_batch(graph, source_id):
+    return consumer_kinds(graph, source_id) <= {"md_analysis", "results"}
+
+
 def validate_graph(graph: dict, *, require_inputs=False, require_files=True, allow_incomplete=False, execution_graph=False) -> dict:
     return _validate_graph(graph, require_inputs=require_inputs, require_files=require_files,
                            allow_incomplete=allow_incomplete, execution_graph=execution_graph)
@@ -3026,8 +3037,7 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
                          require_files or item["source_run_dir"].startswith("cluster://")}
                 if len(named) > 1:
                     raise PipelineInputError(node_id, "Choose trajectories on one workstation for this pipeline.")
-                if any(nodes[edge["target"]]["data"]["kind"] not in {"md_analysis", "results"}
-                       and nodes[edge["target"]]["data"].get("enabled", True) for edge in outgoing_edges[node_id]):
+                if not accepts_trajectory_batch(graph, node_id):
                     raise PipelineInputError(node_id, "Connect multiple trajectories to MD Analysis or Results. Other MD steps require one trajectory.")
         if kind in tile_workflows.TILES:
             linked = {edge.get("targetHandle", "in"): edge["source"] for edge in incoming_edges[node_id]}

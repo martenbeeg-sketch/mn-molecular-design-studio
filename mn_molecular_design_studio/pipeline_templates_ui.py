@@ -12,6 +12,14 @@ from . import workspace_controls as controls
 from .pipeline_templates import catalog
 
 
+# Offer a mix of starting points on first visit. Search and categories always
+# use the full catalog, including less frequently used and lab-defined recipes.
+_FEATURED = (
+    "compare_docking_cofolding", "protein_design", "sequence_compound_pairs", "cluster_structures",
+    "unidock_active_learning", "md_analysis", "check_saved_poses", "compare_sequence_folds",
+)
+
+
 def diagram(graph):
     """Lay out the real wires by dependency depth, independent of canvas pan and zoom."""
     nodes = {n["id"]: n["data"] for n in graph["nodes"]}
@@ -46,20 +54,34 @@ def diagram(graph):
             path = f"M{x} {y} C{mid} {y} {mid} {v} {u} {v}"
             style = 'stroke="#8aa59b"'
         parts.append(f'<path d="{path}" fill="none" {style} stroke-width="1.6"/>')
-    simple = len(nodes) <= 5 and max(map(len, layers.values())) == 1
+    max_rows = max(map(len, layers.values()))
+    simple = len(nodes) <= 5 and max_rows == 1
+    branched = 1 < max_rows <= 3 and len(layers) <= 4
     for key, (x, y) in points.items():
         data = nodes[key]
         output = data["kind"] in {"results", "active_results"}
         color = "#99702d" if output else "#29725d" if not parents[key] else "#6264aa"
         label = data["label"].split(" · ")[0]
-        if simple:
+        if simple or branched:
             label = "Results" if output else {
                 "target": "Target", "tile_complex_prepare": "Preparation",
                 "docked_pose_source": "Docked poses", "docked_pose_assess": "Assessment",
                 "docked_pose_rank": "MD shortlist",
+                "compound_set_input": "Compounds", "structure_set_input": "Structures",
+                "sequence_set_input": "Partners" if label == "Partner sequences" else "Sequences",
+                "cofold_input": "Molecular inputs", "molecule_source": "Proteins",
             }.get(data["kind"], label)
-            limit = int((step - 5) / 5.4)
+            limit = int((step - 5) / 5.1)
             short = label if len(label) <= limit else label[:limit - 1] + "…"
+            if branched:
+                # Put the method name on the node itself to avoid crossing
+                # labels and wires when several methods run side by side.
+                w = step - 6
+                parts.append(f'<g><title>{escape(data["label"])}</title>'
+                             f'<rect x="{x-w/2}" y="{y-8}" width="{w}" height="16" rx="4" fill="{color}"/>'
+                             f'<text x="{x}" y="{y+3.4}" font-family="sans-serif" font-size="9.5" '
+                             f'fill="white" text-anchor="middle">{escape(short)}</text></g>')
+                continue
             parts.append(f'<text x="{x}" y="67" font-family="sans-serif" font-size="10" fill="#213f37" '
                          f'text-anchor="middle">{escape(short)}</text>')
         r = 9 if simple else min(7, step * .27, 21 / len(layers[depth[key]]))
@@ -87,20 +109,36 @@ def _cards(entries, query, topic, recent):
     if grouped:
         chosen = chosen or grouped[0]
     cards = [item for item in matches if not item.group or item == chosen]
-    cards.sort(key=lambda item: (item.key != recent, item.origin != "Project"))
+    priority = {key: i for i, key in enumerate(_FEATURED)}
+    cards.sort(key=lambda item: (item.key != recent, item.origin == "Studio",
+                                 priority.get(item.key, len(priority))))
     return cards, grouped
+
+
+def _include_all_in_search(base):
+    if st.session_state.get(base + "-topic") == "Featured":
+        st.session_state[base + "-topic"] = "All"
 
 
 def gallery(prefix, owner_id, project_id, preset):
     entries, errors = catalog(owner_id, project_id, preset)
     base = prefix + "-template"
-    with controls.header(base + "-filters"):
-        topic = st.segmented_control("Template category", ["All", "Small molecules", "Proteins", "MD", "Analysis"],
-                                     key=base + "-topic", default="All", required=True, wrap=True,
-                                     label_visibility="collapsed")
-        query = controls.search("Find a template", "Search by template, tool or input", base + "-search", width=300)
     recent = st.session_state.get(prefix + "-last-template")
-    cards, routes = _cards(entries, query, topic, recent)
+    all_cards, _ = _cards(entries, "", "All", recent)
+    topics = ["All", "Small molecules", "Proteins", "MD", "Analysis"]
+    if len(all_cards) > len(_FEATURED):
+        topics.insert(0, "Featured")
+    default = "All" if st.session_state.get(base + "-search") else topics[0]
+    with controls.header(base + "-filters"):
+        topic = st.segmented_control("Template category", topics,
+                                     format_func=lambda label: f"All · {len(all_cards)}" if label == "All" else label,
+                                     key=base + "-topic", default=default, required=True, wrap=True,
+                                     label_visibility="collapsed")
+        query = controls.search("Find a template", "Search by template, tool or input", base + "-search", width=300,
+                                on_change=_include_all_in_search, args=(base,))
+    cards, routes = _cards(entries, query, "All" if topic == "Featured" else topic, recent)
+    if topic == "Featured":
+        cards = cards[:len(_FEATURED)]
     if errors:
         st.warning(f"Could not open {len(errors)} saved {'template' if len(errors) == 1 else 'templates'}. "
                    "Check the saved steps and connections.")

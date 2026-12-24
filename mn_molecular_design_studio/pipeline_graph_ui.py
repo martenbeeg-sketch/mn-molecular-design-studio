@@ -19,7 +19,7 @@ from mn_molecular_design_studio import workspace_controls as controls_ui
 import streamlit.components.v1 as components
 
 from mn_molecular_design_studio.pipeline_graph import (
-    ACTIVE_LEARNING_LAYOUT, NODE_CATALOG, clean_graph, fingerprint, is_screening_graph,
+    ACTIVE_LEARNING_LAYOUT, NODE_CATALOG, accepts_trajectory_batch, clean_graph, consumer_kinds, fingerprint, is_screening_graph,
     find_definition, get_shared_pipeline_template, list_definitions,
     list_versions, migrate_template_graph, new_graph, screening_graph_issues,
     shared_template_starting_points, template_draft, validate_graph,
@@ -665,9 +665,12 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
 
         @st.dialog("MD Results", width="large", on_dismiss=close_md_import)
         def md_import_dialog():
+            multiple = accepts_trajectory_batch(graph, selected["id"])
+            if not multiple:
+                st.caption("A connected step requires a single trajectory. Choose one production segment and its topology.")
             if "md_batch_selection" not in editor:
                 try:
-                    editor["md_batch_selection"] = list(source_selections(editor["params"]))
+                    editor["md_batch_selection"] = list(source_selections(editor["params"])) if multiple else []
                 except ValueError:
                     editor["md_batch_selection"] = []
             choices = editor["md_batch_selection"]
@@ -687,8 +690,9 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
             if add_allowed and choices and source_workstation(result[0]["source_run_dir"]) != source_workstation(choices[0]["source_run_dir"]):
                 add_allowed = False
                 st.caption("A batch uses trajectories on the same workstation.")
-            add.button("Add to batch", key=key + "-md-add", disabled=not add_allowed,
-                       on_click=choices.append if add_allowed else None, args=(result[0],) if add_allowed else None)
+            if multiple:
+                add.button("Add to batch", key=key + "-md-add", disabled=not add_allowed,
+                           on_click=choices.append if add_allowed else None, args=(result[0],) if add_allowed else None)
             label = f"Use selected trajectories ({len(choices)})" if choices else "Use trajectory"
             if confirm.button(label, type="primary", key=key + "-md-import", disabled=not choices and result is None):
                 selections = choices or [result[0]]
@@ -729,7 +733,8 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
             if working["data"]["kind"] == "molecule_source":
                 from mn_molecular_design_studio.pipeline_saved_inputs import protein_choice
 
-                snapshot = protein_choice(database_user, project_id, key)
+                snapshot = protein_choice(database_user, project_id, key,
+                                          require_structure="foldseek" in consumer_kinds(graph, working["id"]))
                 return {working["id"]: {}} if snapshot else {}
             if working["data"]["kind"] == "md_source":
                 from mn_molecular_design_studio.md_source_ui import md_source_summary
