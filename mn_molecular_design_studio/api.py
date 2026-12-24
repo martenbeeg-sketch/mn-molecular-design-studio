@@ -1755,6 +1755,7 @@ def get_pipeline_steps(
 ) -> dict[str, Any]:
     """Read an authorized local pipeline's saved steps without loading complete result files."""
     from mn_molecular_design_studio import logical_runs, pipeline_run_results
+    from mn_molecular_design_studio.pipeline_history import read_history, with_history
     from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json_raw
 
     parent = _resolve_api_job(reference, user)
@@ -1765,6 +1766,7 @@ def get_pipeline_steps(
     run_dir = Path(parent["run_dir"])
     graph = read_json_raw(run_dir / "graph_snapshot.json")
     execution = read_json_raw(run_dir / "graph_execution.json")
+    execution = with_history(execution, read_history(parent, execution, run_dir))
     linked = []
     if refresh_workers and execution.get("nodes"):
         token = credentials.credentials if credentials else "development-mode" if is_development_mode() else ""

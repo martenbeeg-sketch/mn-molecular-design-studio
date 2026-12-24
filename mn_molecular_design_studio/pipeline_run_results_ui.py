@@ -178,6 +178,8 @@ def _render_batches(batches, key, parent_ref, step_label, user_id):
     counts = Counter(_status(row["status"]) for row in batches)
     st.markdown("**Batches**")
     st.caption(" · ".join(f"{n:,} {state.lower()}" for state, n in counts.items()))
+    if "Unconfirmed" in counts:
+        st.caption("This run has ended. Unconfirmed batches have no verified final worker status.")
     workstations = {node["id"]: node.get("name") or node["id"]
                     for node in st.session_state.get(f"cluster-nodes-snapshot:{user_id}", [])
                     if isinstance(node, dict) and node.get("id")}

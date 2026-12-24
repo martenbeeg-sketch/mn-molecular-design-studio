@@ -79,3 +79,53 @@ def test_wrong_goal_untrusted_paths_and_bad_reports_are_ignored(saved):
     for data in ['{"accepted_target": 11}', '{', '[]', ' ' * (1024 * 1024 + 1)]:
         report.write_text(data)
         assert not history.read_history(parent, execution, directory)
+
+
+def test_stale_worker_statuses_use_only_final_scoped_receipts(saved):
+    from mn_molecular_design_studio.pipeline_run_results import project_steps
+
+    parent, execution, directory, _ = saved
+    parent["status"] = "cancelled"
+    with sqlite3.connect(history.config.home() / "coordinator.sqlite3") as db:
+        db.execute("CREATE TABLE jobs (id PRIMARY KEY, owner_id, project_id, data_state, payload)")
+        db.executemany("INSERT INTO jobs VALUES (?, ?, ?, ?, ?)", [
+            ("retry", "owner", "project", "present", '{"status":"failed"}'),
+            ("other", "other", "project", "present", '{"status":"cancelled"}'),
+            ("wrong", "owner", "another", "present", '{"status":"completed"}'),
+            ("missing", "owner", "project", "not_found", '{"status":"completed"}'),
+            ("first", "owner", "project", "present", '{"status":"completed"}'),
+        ])
+    jobs = [{"status": "queued", "attempts": [{"run_dir": "runs:///task/job"}]},
+            {"status": "running", "attempts": [{"cluster_job_id": "first"}, {"cluster_job_id": "retry"}]},
+            {"status": "collecting", "cluster_job_id": "first"},
+            {"status": "queued"},
+            {"status": "partial", "cluster_job_id": "first"},
+            {"status": "queued", "cluster_job_id": "first", "attempts": [{"cluster_job_id": "retry"}]}]
+    jobs += [dict(status="waiting_for_workstation", cluster_job_id=key) for key in ("other", "wrong", "missing")]
+    execution["nodes"]["work"].update(status="running", batches=jobs)
+    receipts = history.read_history(parent, execution, directory)
+    assert receipts["batches"] == {"work": {"0": "completed", "1": "failed", "2": "completed"}}
+    shown = history.with_history(execution, json.loads(json.dumps(receipts)))
+    linked = [dict(parent, cluster_job_id="first", status="completed")]
+    step = project_steps("campaign/parent", parent, {}, shown, step_id="work")["step"]
+    assert step["status"] == "interrupted"
+    assert step["worker_batch_statuses"] == dict(completed=2, failed=1, not_submitted=1, partial=1, unconfirmed=4)
+    assert "Last recorded as waiting for workstation" in step["batches"][-1]["detail"]
+    assert jobs[0]["status"] == "queued"
+    refreshed = project_steps("campaign/parent", parent, {}, shown, linked, step_id="work")["step"]
+    assert refreshed["batches"][4]["status"] == "partial"
+    assert refreshed["batches"][5]["status"] == "unconfirmed"
+
+
+def test_live_batches_stay_live_and_disconnected_history_is_honest(saved):
+    from mn_molecular_design_studio.pipeline_run_results import project_steps
+
+    parent, _, directory, _ = saved
+    execution = {"nodes": {"step": {"status": "running", "batches": [
+        {"status": "running", "cluster_job_id": "absent"}]}}}
+    for state, expected in (("running", "running"), ("failed", "unconfirmed")):
+        row = dict(parent, status=state)
+        assert not history.read_history(row, execution, directory)
+        view = project_steps("campaign/parent", row, {}, execution)
+        assert view["steps"][0]["worker_batch_statuses"] == {expected: 1}
+    assert not (history.config.home() / "coordinator.sqlite3").exists()

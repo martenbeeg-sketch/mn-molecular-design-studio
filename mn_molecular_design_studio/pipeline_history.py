@@ -10,7 +10,7 @@ import sqlite3
 
 from . import job_catalog
 from .cluster import config
-from .logical_runs import TERMINAL
+from .logical_runs import OPEN_BATCH, TERMINAL, _current_batch_dispatch
 
 
 def _reference(value, root):
@@ -91,6 +91,44 @@ def _report(root, ref, child, stop):
     return summary
 
 
+def _worker_statuses(parent, ids):
+    """Only final status for exact dispatch IDs, from the local cluster snapshot."""
+    if not ids:
+        return {}
+    path = config.home() / "coordinator.sqlite3"
+    ids = sorted(ids)
+    found = {}
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=.2)) as db:
+            for start in range(0, len(ids), 400):
+                group = ids[start:start + 400]
+                marks = ",".join("?" for _ in group)
+                for key, status in db.execute(
+                    "SELECT id, json_extract(payload,'$.status') FROM jobs "
+                    f"WHERE owner_id=? AND project_id=? AND data_state='present' AND id IN ({marks})",
+                    (parent["owner_id"], parent["project_id"], *group),
+                ):
+                    if status in TERMINAL:
+                        found[key] = status
+    except sqlite3.Error:
+        return {}
+    return found
+
+
+def _open_batches(nodes, root):
+    for key, state in nodes.items():
+        for index, batch in enumerate(state.get("batches") or []):
+            if batch.get("status") not in OPEN_BATCH:
+                continue
+            attempt = (batch.get("attempts") or [{}])[-1]
+            dispatch = _current_batch_dispatch(batch)
+            if dispatch or batch.get("cluster_job_id"):
+                if isinstance(dispatch, str):
+                    yield key, str(index), dispatch, None
+            elif ref := _reference(attempt.get("run_dir") or batch.get("job_run_dir"), root):
+                yield key, str(index), None, ref
+
+
 def read_history(parent, execution, run_dir):
     """Read only missing evidence for finished runs. Never write back to a job."""
     if (parent.get("status") not in TERMINAL or not run_dir or
@@ -106,7 +144,7 @@ def read_history(parent, execution, run_dir):
                 generator = nodes.get(stop.get("generator_node")) or {}
                 if isinstance(generator, dict):
                     missing[key] = (stop, generator.get("job_run_dir"))
-    if not missing:
+    if not missing and not any(s.get("batches") for s in nodes.values() if isinstance(s, dict)):
         return {}
     try:
         root = job_catalog._results_root()
@@ -115,12 +153,24 @@ def read_history(parent, execution, run_dir):
                 or directory.resolve() != directory):
             return {}
         refs = {key: _reference(value, root) for key, (_, value) in missing.items()}
-        children = _children(parent, root, set(refs.values()) - {None})
+        pending = list(_open_batches(nodes, root))
+        local = set(refs.values()) | {ref for _, _, _, ref in pending}
+        try:
+            children = _children(parent, root, local - {None})
+        except sqlite3.Error:
+            children = {}
+        workers = _worker_statuses(parent, {dispatch for _, _, dispatch, _ in pending if dispatch})
+        batches = {}
+        for key, index, dispatch, ref in pending:
+            child = children.get(ref)
+            status = child["status"] if child else workers.get(dispatch)
+            if status in TERMINAL:
+                batches.setdefault(key, {})[index] = status
         reports = {}
         for key, ref in refs.items():
             if summary := _report(root, ref, children.get(ref), missing[key][0]):
                 reports[key] = summary
-        return {"campaigns": reports} if reports else {}
+        return {key: value for key, value in (("campaigns", reports), ("batches", batches)) if value}
     except (OSError, ValueError, RuntimeError, sqlite3.Error):
         return {}
 
@@ -130,6 +180,14 @@ def with_history(execution, history):
     if not history:
         return execution
     nodes = dict(execution.get("nodes") or {})
+    for key, statuses in history.get("batches", {}).items():
+        state = nodes.get(key) or {}
+        batches = list(state.get("batches") or [])
+        for index, batch in enumerate(batches):
+            status = statuses.get(str(index))
+            if status in TERMINAL and batch.get("status") in OPEN_BATCH:
+                batches[index] = dict(batch, status=status, wait_reason="")
+        nodes[key] = dict(state, batches=batches)
     for key, report in history.get("campaigns", {}).items():
         state = nodes.get(key) or {}
         stop = state.get("campaign_stop")

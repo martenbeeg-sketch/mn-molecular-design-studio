@@ -13,6 +13,8 @@ from functools import lru_cache
 from pathlib import Path
 
 TERMINAL = {"completed", "succeeded", "failed", "lost", "cancelled", "canceled", "stopped", "partial"}
+OPEN_BATCH = {"pending", "queued", "submitting", "preparing", "starting", "running", "collecting",
+              "cancelling", "retrying", "reconciling", "waiting_for_workstation"}
 SUCCESS = {"completed", "succeeded"}
 IDENTITY_FIELDS = ("studio_run_id", "studio_run_name", "studio_run_output_id", "studio_run_output_name",
                    "parent_run_id", "parent_node_id", "parent_role", "distributed_campaign_id",
@@ -69,7 +71,9 @@ def is_visual_pipeline(row):
 
 def _current_batch_dispatch(batch):
     attempts = batch.get("attempts") or []
-    return batch.get("cluster_job_id") or (attempts[-1].get("cluster_job_id") if attempts else None)
+    dispatch = batch.get("cluster_job_id")
+    latest = attempts[-1].get("cluster_job_id") if attempts else None
+    return None if dispatch and latest and dispatch != latest else dispatch or latest
 
 
 def pipeline_step_summary(execution, parent, jobs):
@@ -84,7 +88,8 @@ def pipeline_step_summary(execution, parent, jobs):
             workers[job_id] = {}  # Conflicting execution identities cannot confirm a batch.
         else:
             workers[job_id] = job
-    stopped = str(parent.get("status") or "").lower() in {"cancelled", "canceled", "stopped", "failed", "lost"}
+    parent_status = str(parent.get("status") or "").lower()
+    stopped = parent_status in {"cancelled", "canceled", "stopped", "failed", "lost"}
     summaries = []
     for node_id, step in (execution.get("nodes") or {}).items():
         controller = str(step.get("status") or "unknown")
@@ -101,11 +106,15 @@ def pipeline_step_summary(execution, parent, jobs):
             worker_status = worker.get("status")
             saved = str(batch.get("status") or "unknown").lower()
             started = bool(dispatch_id or batch.get("job_run_dir") or batch.get("attempts"))
-            batch_status = str(worker_status or saved).lower()
+            # A completed worker can still have produced only a partial batch.
+            # Once the run ends, preserve explicit controller outcomes.
+            batch_status = saved if parent_status in TERMINAL and saved in TERMINAL else str(worker_status or saved).lower()
             if (stopped or controller in {"failed", "blocked", "cancelled"}) and not started and saved in {
                 "pending", "queued", "submitting", "cancelled", "canceled", "aborted",
             }:
                 batch_status = "not_submitted"
+            elif parent_status in TERMINAL and batch_status in OPEN_BATCH:
+                batch_status = "unconfirmed"
             counts[batch_status] += 1
             last_recorded += worker_status is None
             batch_details.append({"receipt": batch, "worker": worker, "cluster_job_id": dispatch_id,
