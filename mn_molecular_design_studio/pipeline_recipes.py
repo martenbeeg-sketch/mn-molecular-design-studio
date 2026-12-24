@@ -107,6 +107,38 @@ def _gromacs():
 
 
 RECIPES = {
+    "prepare_compounds": Recipe(
+        "Prepare a compound library", "Prepare compounds and fingerprints for reuse. Stop before clustering.",
+        partial(screening_recipes.single_tool, "tile_prepare_library", "Prepare library and fingerprints"),
+    ),
+    "reduce_compounds": Recipe(
+        "Cluster a prepared library", "Start with existing fingerprints and select representative centroids.",
+        partial(screening_recipes.single_tool, "tile_library_centroids", "Choose prepared fingerprints"),
+    ),
+    "select_docking_hits": Recipe(
+        "Select hits by score", "Set cutoffs on completed docking runs. Keep the saved poses for review before assessment.",
+        partial(screening_recipes.pose_stage, "scores"),
+    ),
+    "assess_selected_poses": Recipe(
+        "Assess selected docking poses", "Resume from saved hits. Relax poses, run PoseBusters and measure contacts.",
+        partial(screening_recipes.pose_stage, "assess"),
+    ),
+    "filter_pose_measurements": Recipe(
+        "Filter saved interactions", "Choose contact rules for an existing assessment. Start with a geometry check.",
+        partial(screening_recipes.pose_stage, "contacts"),
+    ),
+    "screen_additional_target": Recipe(
+        "Screen another target", "Reuse selected compounds with another receptor and reference ligand. Review every outcome.",
+        screening_recipes.screen_target,
+    ),
+    "rank_screening_hits": Recipe(
+        "Rank saved compounds", "Choose the ranking measurement, size and optional diversity limits. Defaults to 12 by engine agreement.",
+        partial(screening_recipes.pose_stage, "rank"),
+    ),
+    "prepare_md_complex": Recipe(
+        "Prepare a complex for MD", "Prepare a selected protein–ligand complex and review it before simulation.",
+        partial(screening_recipes.single_tool, "tile_complex_prepare", "Prepare selected complex"),
+    ),
     "library_to_md_shortlist": Recipe(
         "Library to MD shortlist",
         "Prepare a library, screen with Uni-Dock Pro Hybrid, filter contacts and counter-screen. "

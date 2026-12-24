@@ -20,6 +20,40 @@ _FEATURED = (
 )
 
 
+# Keep every stage tied to the same permission-filtered template records.
+SCREENING_STAGES = (
+    ("Prepare the library", ("prepare_compounds",)),
+    ("Reduce the library", ("reduce_compounds",)),
+    ("Screen compounds", ("unidock_active_learning", "hybrid_library_screen", "dock_compounds")),
+    ("Select hits by score", ("select_docking_hits",)),
+    ("Assess docking poses", ("assess_selected_poses", "check_saved_poses")),
+    ("Filter interactions", ("filter_pose_measurements",)),
+    ("Screen additional targets", ("screen_additional_target", "hybrid_counter_screen")),
+    ("Redock selected compounds", ("four_engine_redocking", "compare_docking", "compare_docking_cofolding")),
+    ("Compare target and engine results", ("paired_pose_shortlist",)),
+    ("Choose a shortlist", ("rank_screening_hits", "docked_pose_shortlist")),
+    ("Prepare complexes for MD", ("prepare_md_complex",)),
+    ("Run simulations", ("md_simulation", "gromacs_simulation")),
+    ("Evaluate trajectories", ("md_analysis", "opengbsa_analysis", "md_segment_review")),
+)
+
+
+def _stage_cards(entries, cards, base):
+    eligible = {entry.key: entry for entry in entries}
+    stages = {f"{i} · {title}": [eligible[k] for k in keys if k in eligible]
+              for i, (title, keys) in enumerate(SCREENING_STAGES, 1) if any(k in eligible for k in keys)}
+    if not stages:
+        return cards
+    with st.container(border=True):
+        left, right = st.columns([1, 1.4], vertical_alignment="center")
+        choice = left.selectbox("Start at a stage", ["All workflows", *stages], key=base + "-stage")
+        if choice not in stages:
+            right.caption("Choose a stage to use work you already have, or choose a complete workflow below.")
+            return cards
+        right.caption("Choose a template below. Review its output in My Results before moving to the next stage.")
+        return stages[choice]
+
+
 def diagram(graph):
     """Lay out the real wires by dependency depth, independent of canvas pan and zoom."""
     nodes = {n["id"]: n["data"] for n in graph["nodes"]}
@@ -156,6 +190,8 @@ def gallery(prefix, owner_id, project_id, preset, *, user=None, can_edit_templat
     cards, routes = _cards(entries, query, "All" if topic == "Featured" else topic, recent)
     if topic == "Featured":
         cards = cards[:len(_FEATURED)]
+    if topic == "Small molecules" and not query:
+        cards = _stage_cards(entries, cards, base)
     if errors:
         st.warning(f"Could not open {len(errors)} saved {'template' if len(errors) == 1 else 'templates'}. "
                    "Check the saved steps and connections.")

@@ -1940,7 +1940,9 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                                 "source_job": source["screening_run"], "field": params["connected_score_field"],
                                 "direction": params["connected_score_direction"], "threshold": params["connected_score_threshold"],
                             }]}
-                        rows, target, summary = collect(params, user, project_id)
+                        from mn_molecular_design_studio import screening_stages
+                        load_poses = collect if params["pose_input"] == screening_stages.SCORES else screening_stages.restore_stage
+                        rows, target, summary = load_poses(params, user, project_id)
                         output = _local_source(parent, node_id, rows, target)
                         write_json(Path(output["run_dir"]) / "docking_selection.json", summary)
                         complete(node_id, output, fingerprint(kind, params, [])); progressed = True; continue

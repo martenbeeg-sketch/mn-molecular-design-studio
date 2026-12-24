@@ -66,8 +66,9 @@ class _Screen:
         return ids["active_results"]
 
     def receptor(self, side, column, row):
-        self.step(side, "target", side.title() + " receptor", column, row)
-        self.step(side + "-ligand", "ligand_sdf_input", side.title() + " reference ligand", column + 1, row)
+        name = side.title() + " " if side != "target" else ""
+        self.step(side, "target", (name + "receptor").capitalize(), column, row)
+        self.step(side + "-ligand", "ligand_sdf_input", (name + "reference ligand").capitalize(), column + 1, row)
 
     def inputs(self, key, side, compounds):
         self.wire(side, key, "target")
@@ -139,11 +140,14 @@ class _Screen:
                          dict(field="counter_any_residue_hbond", operator="<=", value=0)],
                   ranking_metric="primary_consensus_engine_count", higher_is_better=True)
         self.wire("consensus", "shortlist")
-        for column, (port, label) in enumerate((("out", "MD shortlist"), ("fail", "Rejected compounds"),
-                                                 ("unresolved", "Review missing evidence"))):
-            self.step(port, "results", label, 2.5 + column, 2, selected_filter_rows_only=port == "out")
-            self.wire("shortlist", port, outlet=port)
+        self.outputs("shortlist", "MD shortlist", 3.5, 2)
         self.group("Review before starting MD", 3)
+
+    def outputs(self, source, selected, center, row):
+        branches = (("out", selected), ("fail", "Rejected compounds"), ("unresolved", "Review missing evidence"))
+        for column, (port, label) in enumerate(branches):
+            self.step(port, "results", label, center - 1 + column, row, selected_filter_rows_only=port == "out")
+            self.wire(source, port, outlet=port)
 
 
 def library_screen():
@@ -170,4 +174,52 @@ def library_to_shortlist():
     draft = _Screen()
     draft.selection(draft.library_screen())
     draft.compare(selected=True)
+    return draft.graph
+
+
+def single_tool(kind, label):
+    draft = _Screen()
+    draft.step("tool", kind, label, 0, 0)
+    draft.step("output", "results", "Review output", 0, 1)
+    draft.wire("tool", "output")
+    return draft.graph
+
+
+def pose_stage(stage):
+    from .screening_stages import SCORES, POSES, MEASUREMENTS
+
+    draft = _Screen()
+    mode = {"scores": SCORES, "assess": POSES}.get(stage, MEASUREMENTS)
+    draft.step("poses", "docked_pose_source", mode, 1, 0, pose_input=mode, pose_limit_per_run=0)
+    if stage == "scores":
+        draft.step("output", "results", "Selected poses", 1, 1)
+        draft.wire("poses", "output")
+    elif stage == "assess":
+        draft.step("assess", "docked_pose_assess", "Assess poses and interactions", 1, 1, batch=500)
+        draft.step("output", "results", "Pose measurements", 1, 2)
+        draft.wire("poses", "assess")
+        draft.wire("assess", "output")
+    else:
+        # A filter may be edited without running docking or assessment again.
+        if stage == "contacts":
+            draft.step("select", "filter", "Choose interaction and geometry rules", 1, 1,
+                       metric="posebusters_failed_test_count", operator="<=", threshold=0)
+        elif stage == "rank":
+            draft.step("select", "filter", "Rank and limit the shortlist", 1, 1, limit=12,
+                       ranking_metric="primary_consensus_engine_count", higher_is_better=True)
+        else:
+            raise ValueError("Choose a supported pose selection stage.")
+        draft.wire("poses", "select")
+        draft.outputs("select", "Selected compounds", 1, 2)
+    return draft.graph
+
+
+def screen_target():
+    draft = _Screen()
+    draft.receptor("target", 0, 0)
+    draft.step("compounds", "compound_set_input", "Selected compounds", 2, 0)
+    draft.step("dock", "tile_hybrid_pose_assessment", "Screen and assess", 1, 1, batch=500)
+    draft.inputs("dock", "target", "compounds")
+    draft.step("output", "results", "Review poses and measurements", 1, 2)
+    draft.wire("dock", "output")
     return draft.graph

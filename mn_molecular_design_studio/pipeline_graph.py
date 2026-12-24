@@ -18,6 +18,7 @@ from mn_molecular_design_studio.binder_pipeline import (
 )
 from mn_molecular_design_studio.runtime import app_home
 from mn_molecular_design_studio.pipeline_recipes import RECIPES
+from mn_molecular_design_studio import screening_stages
 from mn_molecular_design_studio.pipeline_template_sync import Gallery
 from mn_molecular_design_studio.rfd4_proteina_input import (
     CUDA_FOLDING_LABEL, CUDA_FOLDING_WORKFLOW, CUDA_LABEL, CUDA_TASKS_EXCLUDED, CUDA_WORKFLOW,
@@ -503,6 +504,9 @@ NODE_CATALOG.update({
     "docked_pose_source": _spec("docked_pose_source", "Docking results and target", "Input",
         "Filter a connected screening run or select saved docking runs. Use the receptor recorded by the docking engine.",
         output="candidates", fields=[
+            field("pose_input", "Resume from", screening_stages.SCORES, kind="select", options=screening_stages.MODES),
+            field("source_job", "Completed pipeline", "", kind="text"),
+            field("source_step", "Saved output", "", kind="text"),
             field("docking_sources", "Docking runs and their score cutoffs", [], kind="json", section="basic"),
             field("connected_score_field", "Connected screen score", "vina_score", kind="text", section="basic"),
             field("connected_score_direction", "Connected screen ranking", "lower", kind="select", options=["lower","higher"], section="basic"),
@@ -3252,7 +3256,17 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
 
             params = node["data"]["params"]
             try:
-                check_selection(params["docking_sources"], require_cutoffs=require_inputs and not incoming[node_id])
+                saved = params["pose_input"] != screening_stages.SCORES
+                if saved and incoming[node_id]:
+                    raise ValueError("Disconnect the screen before choosing a saved pipeline stage.")
+                if saved and require_inputs and not (params["source_job"] and params["source_step"]):
+                    raise ValueError("Choose a completed pipeline and its saved output.")
+                if any(e.get("sourceHandle") == "pose_evidence" for e in outgoing_edges[node_id]):
+                    if params["pose_input"] != screening_stages.EVIDENCE and not allow_incomplete:
+                        raise ValueError("Choose saved engine poses for the pose evidence connection.")
+                if saved and params["pose_input"] != screening_stages.POSES and "docked_pose_assess" in consumer_kinds(graph, node_id):
+                    raise ValueError("Choose selected poses or docking scores before running a new pose assessment.")
+                check_selection(params["docking_sources"], require_cutoffs=require_inputs and not incoming[node_id] and not saved)
                 if require_inputs and incoming[node_id] and params["connected_score_threshold"] is None:
                     raise ValueError("Set the score cutoff for the connected screen.")
                 params["target_contacts"] = normalize_contact_rules(params["target_contacts"])
@@ -3694,7 +3708,7 @@ _TEMPLATE_INPUT_FIELDS = {
     "selected_candidate_ids", "selected_docking_poses", "target_name",
     "target_protein_sequences", "target_sequence", "target_source_molecule_id", "target_source_structure_id",
     "topology_relative_path", "worker_nodes", "gpu_selection", "ssh_user", "deadline_at",
-    "gpu_device", "workstation_selection", "option_id", "project_id", "job_id", "run_id", "source_job",
+    "gpu_device", "workstation_selection", "option_id", "project_id", "job_id", "run_id", "source_job", "source_step",
     "dataset_id", "molecule_id", "structure_id", "sequence", "smiles",
     "chain", "chains", "chain_ids", "hotspots", "coldspots", "fixed_residues", "designed_residues",
     "fixed_sequence_positions", "non_binding_residues", "motif_residues", "bias_aa_per_residue",
@@ -3976,6 +3990,8 @@ NODE_CATALOG["active_results"]["outputs"] = [
     {"id": "out", "label": "Completed screening run", "type": "screening_run"}]
 NODE_CATALOG["docked_pose_source"]["inputs"] = [
     {"id": "screen", "label": "Completed screening run", "accepts": ["screening_run"], "optional": True}]
+NODE_CATALOG["docked_pose_source"]["outputs"].append(
+    {"id": "pose_evidence", "label": "Saved engine poses", "type": "ligand_pose_evidence"})
 
 NODE_CATALOG["compound_set_export"] = _spec(
     "compound_set_export", "Build compound set from passing poses", "Collection",

@@ -159,6 +159,8 @@ def show_workstations(prefix, owner_id):
 
 def _input_action(data, default="Configure input"):
     kind = data["kind"]
+    if kind == "docked_pose_source" and data["params"].get("pose_input", "Docking scores") != "Docking scores":
+        return "Choose saved step"
     if kind == "target" and data["params"].get("target_input") == "idr":
         return "Choose sequence"
     return {
@@ -267,6 +269,9 @@ def _setup_inputs(prefix, graph, review, rows, open_editor):
             selected = row.selection if row else None
             detail = " ".join(step.get("issues", [])) or screen.get(key)
             consumers = consumer_kinds(graph, key)
+            if data["kind"] == "docked_pose_source" and data["params"].get("source_step") and not detail:
+                params = data["params"]
+                detail = f'{params["pose_input"]} · {params["source_job"]} · {params["source_step"]}'
             if data["kind"] == "sequence_set_input" and not data["params"]["sequences"].strip():
                 detail = "Select one or more protein sequences from Datasets."
             elif data["kind"] == "compound_set_input" and not data["params"]["compound_set_file"]:

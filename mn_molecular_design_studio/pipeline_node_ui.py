@@ -1018,6 +1018,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         for field in descriptors:
             if field["name"] == "cpu_cores" and not field["required"]:
                 field["default"] = default_cpu_workers(tile.workflow)
+    values = dict(settings)
     preparing_library = tile.workflow == "library.prepare"
     creating_centroids = tile.workflow == "library.centroids"
     if preparing_library:
@@ -1035,6 +1036,11 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         from mn_molecular_design_studio.library_centroids_ui import CLUSTERING_DEFAULTS, render_clustering_options
 
         descriptors = [parameter for parameter in descriptors if parameter["name"] not in CLUSTERING_DEFAULTS]
+        if "feature_manifest" not in sources and render_input:
+            selected = render_input().get(node["id"])
+            if selected:
+                values.update(selected)
+                descriptors = [p for p in descriptors if p["name"] not in {"library_id", "feature_manifest"}]
     mode_fields = ligand_mode_fields(tile, design_mode)
     for parameter in descriptors:
         if parameter["name"] in mode_fields:
@@ -1045,7 +1051,6 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             if parameter["name"] in {"native_run_dirs", "target_pdb"}:
                 parameter["required"] = True
 
-    values = dict(settings)
     ready = True
     connected_target = _target_connection(graph, node["id"], handle="target")
     if tile.workflow.startswith("detection."):

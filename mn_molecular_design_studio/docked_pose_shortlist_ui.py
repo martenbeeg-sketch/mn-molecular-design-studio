@@ -31,7 +31,78 @@ def render_assessment_settings(initial, *, key):
     return settings, error
 
 
+def _score_preview(profile, field, direction, threshold):
+    import csv
+    from itertools import islice
+    import numpy as np
+    from .docked_pose_shortlist import score
+
+    if profile["archival"]:
+        import pyarrow.parquet as pq
+
+        batch = next(pq.ParquetFile(profile["table"]).iter_batches(batch_size=2000, columns=["score"]), None)
+        values = batch.column(0).to_pylist() if batch else []
+    else:
+        with profile["table"].open(encoding="utf-8-sig", newline="") as stream:
+            delimiter = "\t" if "\t" in stream.readline() else ","
+            stream.seek(0)
+            values = [row.get(field) for row in islice(csv.DictReader(stream, delimiter=delimiter), 2000)]
+    scores = [value for raw in values if (value := score(raw)) is not None]
+    if not scores:
+        st.caption("No numeric scores in this preview.")
+        return
+    counts, bounds = np.histogram(scores, bins=20)
+    st.bar_chart({"Score": bounds[:-1], "Compounds": counts}, x="Score", y="Compounds", height=160)
+    detail = f"First {len(scores):,} numeric scores in file order. The full run may differ."
+    if threshold is not None:
+        passed = sum((x <= threshold if direction == "lower" else x >= threshold) for x in scores)
+        detail += f" {passed:,} in this preview meet the cutoff. Only retained poses can continue."
+    st.caption(detail)
+
+
+def _saved_input(values, user, project_id, key):
+    from . import screening_stages
+    from .auth import accessible_project_ids
+    from .job_catalog import search_jobs
+
+    st.caption("Use an existing output from this project on this workstation. Earlier steps will not run again.")
+    query = st.text_input("Find a completed pipeline", key=key + "-pipeline-search")
+    jobs = search_jobs(project_id=project_id, access_owner_id=user["id"], query=query,
+                       accessible_project_ids=accessible_project_ids(user), access_admin=user.get("role") == "admin",
+                       statuses=["completed", "succeeded"], task_group="campaign", tools=["visual_pipeline"], limit=100)
+    options = {f'campaign/{job["run_id"]}': f'{job.get("campaign_name") or job.get("job_name") or "Pipeline"} · {job["run_id"]}'
+               for job in jobs["items"]}
+    old = values.get("source_job", "")
+    if old and old not in options and not query:
+        options[old] = old
+    job = st.selectbox("Completed pipeline", list(options), index=list(options).index(old) if old in options else None,
+                       format_func=options.get, key=key + "-saved-job")
+    if not job:
+        if not options:
+            st.info("No matching completed pipeline. Choose a project with saved screening results.")
+        values.update(source_job="", source_step="")
+        return
+    try:
+        outputs = screening_stages.stages(job, user, project_id, values["pose_input"])
+    except (OSError, PermissionError, ValueError, KeyError) as exc:
+        st.warning(str(exc))
+        outputs = {}
+    if not outputs:
+        st.info("This run has no compatible saved step. Choose another pipeline or input type.")
+    previous = values.get("source_step") if old == job else None
+    step = st.selectbox("Saved output", list(outputs),
+                        index=list(outputs).index(previous) if previous in outputs else None,
+                        format_func=lambda value: f"{outputs[value][0]} · {value}",
+                        key=key + "-saved-output-" + job + values["pose_input"])
+    values.update(source_job=job, source_step=step or "", docking_sources=[], target_source_structure_id="")
+    if values["pose_input"] == screening_stages.POSES:
+        with st.expander("Interaction tools and contact rules", expanded=True):
+            st.caption("Choose which sites to measure for this assessment.")
+            _render_contact_rules(values, key)
+
+
 def render(values, *, owner_id, project_id, key, pharmacophore_query="", worker_local=False, screen_connected=False):
+    from . import screening_stages
     from mn_molecular_design_studio.auth import accessible_project_ids, development_user, list_users
     from mn_molecular_design_studio.docked_pose_shortlist import dataset_targets, source_info
     from mn_molecular_design_studio.job_catalog import search_jobs
@@ -42,6 +113,14 @@ def render(values, *, owner_id, project_id, key, pharmacophore_query="", worker_
     if not user or not project_id:
         st.info("Select the project that contains the docking results.")
         return values
+    if not screen_connected:
+        mode = values.get("pose_input", screening_stages.SCORES)
+        values["pose_input"] = st.selectbox("Resume from", screening_stages.MODES,
+            index=screening_stages.MODES.index(mode), key=key + "-input-mode")
+        if values["pose_input"] != screening_stages.SCORES:
+            _saved_input(values, user, project_id, key)
+            return values
+    values.update(pose_input=screening_stages.SCORES, source_job="", source_step="")
     info, labels = {}, {}
     for task in (() if screen_connected else ("campaign", "ligand-docking")):
         jobs = search_jobs(project_id=project_id, access_owner_id=user["id"],
@@ -89,6 +168,8 @@ def render(values, *, owner_id, project_id, key, pharmacophore_query="", worker_
                                         value=float(rule["threshold"]) if rule.get("threshold") is not None else None,
                                         placeholder="Set before running", step=0.1, key=f"{key}-{reference}-cutoff")
         picked.append({"source_job": reference, "field": score_field, "direction": comparison, "threshold": cutoff})
+        if st.checkbox("Preview score distribution", key=f"{key}-{reference}-preview"):
+            _score_preview(profile, score_field, comparison, cutoff)
     values["docking_sources"] = picked
     library, targets = dataset_targets(user, project_id)
     digests = {info[reference]["receptor_sha256"] for reference in selected}

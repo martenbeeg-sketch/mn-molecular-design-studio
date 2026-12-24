@@ -42,11 +42,15 @@ def prepared(tmp_path, monkeypatch):
         for node in graph["nodes"]:
             kind, params = node["data"]["kind"], node["data"]["params"]
             params.update(inputs.get(kind, {}))
+            if kind == "tile_library_centroids" and key == "reduce_compounds":
+                params["workflow_parameters"].update(library_id="demo", feature_manifest="fingerprints.json")
             if kind.startswith("tile_docking_"):
                 params["workflow_parameters"].update(center_x=1., center_y=2., center_z=3.)
             if kind == "docked_pose_source":
                 params["target_contacts"] = [dict(residue="A:10:SER", interaction="hydrogen_bond")]
-                if any(e["target"] == node["id"] for e in graph["edges"]):
+                if params["pose_input"] != "Docking scores":
+                    params.update(source_job="campaign/demo", source_step="output")
+                elif any(e["target"] == node["id"] for e in graph["edges"]):
                     params["connected_score_threshold"] = -6.0
                 else:
                     params["docking_sources"] = [dict(source_job="campaign/demo", field="vina_score",
