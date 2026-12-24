@@ -51,6 +51,67 @@ def test_labels_require_explicit_evidence_and_never_rename_or_remove_jobs(isolat
     assert row == job()
 
 
+def test_unconfirmed_requires_old_status_and_recent_empty_scheduler_report(isolated):
+    import time
+    from mn_molecular_design_studio.cluster.store import Store
+
+    now = time.time()
+    node = dict(availability="online", name="Here", last_seen_at="", snapshot={"scheduler_idle_at": now})
+    for status in ("paused", "queued", "running"):
+        row = job(status=status, updated_at="2025-01-01T10:00:00+00:00")
+        assert history.category(row) == "Current"
+        shown = Store._present_job(dict(row), node)
+        assert history.category(shown) == "Unconfirmed" and shown["status"] == status
+        assert history.category(dict(shown, data_state="present")) == "Unconfirmed"
+        assert history.category(dict(shown, updated_at="invalid")) == "Current"
+        assert history.category(dict(shown, task_group="pending")) == "Current"
+        assert history.category(Store._present_job(dict(shown), dict(node, availability="offline"))) == "Current"
+        assert history.category(Store._present_job(dict(row), dict(node, snapshot={"scheduler_idle_at": now-120}))) == "Current"
+
+
+def test_empty_scheduler_signal_is_bounded_and_fails_closed(isolated, monkeypatch):
+    from unittest.mock import Mock
+    from mn_molecular_design_studio.cluster.agent import Agent
+    from mn_molecular_design_studio.engine.workflow_engine.core import central_scheduler
+
+    client = Mock()
+    monkeypatch.setattr(central_scheduler, "_client", lambda **k: client)
+    instance = Agent()
+    client.status.return_value = {"status": "ok", "job_counts": {"completed": 12}}
+    stamp = instance._idle_report()
+    assert stamp and instance._idle_report() == stamp and client.status.call_count == 1
+    for counts in ({"queued": 1}, {"running": 1}, {"paused": 1}, {"unknown": 1}, None):
+        instance._queue_checked = 0
+        client.status.return_value = {"status": "ok", "job_counts": counts}
+        assert instance._idle_report() is None
+
+
+def test_unconfirmed_history_keeps_files_and_rechecks_scope(isolated, monkeypatch):
+    import time
+    details = dict(status="queued", updated_at="2025-01-01T10:00:00+00:00", scheduler_idle_at=time.time())
+    rows = [job("gone", **details), job("hidden", hidden=True, **details),
+            job("available", availability="online", data_state="present", **details)]
+    monkeypatch.setattr(ui, "catalog", lambda *a, **k: ({"items": list(rows)}, False))
+    opened = []
+    monkeypatch.setattr(ui, "_navigate_to_job_details", opened.append)
+    app = AppTest.from_string(
+        'from mn_molecular_design_studio.cluster import ui\n'
+        'ui.render_runs({"id":"reader"}, "token", lambda **kw: {"items":[], "total":0})'
+    ).run()
+    control = app.segmented_control(key="cluster-results-records")
+    assert control.options[-1] == "Unconfirmed · 2"
+    assert not app.session_state["cluster-results-has-active-jobs"]
+    control.set_value("Unconfirmed").run()
+    assert not app.exception and any("Original folder unavailable" in c.value for c in app.caption)
+    button, = [b for b in app.button if b.label == "Open record"]
+    button.click().run()
+    assert opened == ["cluster:job-available"]
+    rows.pop()
+    app.button(key=button.key).click().run()
+    assert not app.exception and len(opened) == 1
+    assert any("no longer available" in message.value for message in app.warning)
+
+
 def test_index_requires_owner_files_and_consistent_ids(isolated, tmp_path):
     base = isolated / "_mn_ligand_migration"
     group = "structure-jobs"

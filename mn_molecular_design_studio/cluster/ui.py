@@ -1949,6 +1949,7 @@ def _refresh_results_snapshot(user, token, local_search):
     for row in local:
         key = (local_id, row["task_group"], row["run_id"])
         item = dict(row, node_id=local_id, node_name=local_name, availability="online", data_state="present")
+        item.pop("scheduler_idle_at", None)  # Only the owning agent can attest to an idle queue.
         if _is_bindcraft2_job(item):
             item["progress"] = _row_progress(item)
         if key in known:
@@ -2763,7 +2764,12 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
         st.warning("The current job list could not be saved for offline use.")
     show_removed = history.toggle("Show removed jobs", key="cluster-results-show-removed")
     old_has_active = bool(st.session_state.get("cluster-results-has-active-jobs", False))
-    has_active_jobs = any(str(row.get("status") or "").casefold() in ACTIVE for row in rows)
+    if stale:
+        rows = [{k: v for k, v in row.items() if k != "scheduler_idle_at"} if "scheduler_idle_at" in row else row
+                for row in rows]
+    has_active_jobs = any(str(row.get("status") or "").casefold() in ACTIVE
+                          and not result_history.unconfirmed(row) and (show_removed or not row.get("hidden"))
+                          for row in rows)
     st.session_state["cluster-results-has-active-jobs"] = has_active_jobs
     if purge_poll_finished or (live_updates and old_has_active != has_active_jobs):
         st.rerun(scope="app")
@@ -2776,6 +2782,9 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
     status_options = sorted({str(r.get("status") or "unknown").replace("_", " ").title() for r in rows}, key=str.casefold)
     with history:
         record_kind, record_rows = result_history_ui.choose_records(rows, show_removed)
+    uncertain = sum(1 for row in rows if (show_removed or not row.get("hidden")) and result_history.unconfirmed(row))
+    if uncertain and record_kind == "Current":
+        st.caption(f"History → Unconfirmed · {uncertain:,} older records have no confirmed live job.")
     history_view = record_kind != "Current"
     targets = result_history.replacements(rows) if history_view and not stale else {}
     group_pipeline_runs = not history_view
@@ -2919,17 +2928,24 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
     if history_view:
         st.session_state["cluster-results-selected"] = {}
 
-        def open_replacement(original, expected):
+        def open_history_job(original, expected=None):
             # Recheck both identities and the viewer's access after a cached
             # display. Use normal job navigation, never a path from the index.
             try:
                 fresh = _refresh_results_snapshot(user, token, local_search)
             except (OSError, ValueError, transport.ClusterUnavailable, sqlite3.Error):
-                st.warning("Could not verify access to this replacement. Refresh and try again.")
+                st.warning("Could not verify access to this job. Refresh and try again.")
                 return
             st.session_state["cluster-results-catalog-snapshot"] = fresh
             original_id = result_history.identity(original)
             source = next((job for job in fresh["items"] if result_history.identity(job) == original_id), None)
+            if expected is None:
+                if (fresh["stale"] or not source or (source.get("hidden") and not show_removed)
+                        or source.get("availability") != "online" or source.get("data_state") != "present"):
+                    st.warning("The record is no longer available. Refresh the job list.")
+                    return
+                _navigate_to_job_details(_job_details_reference(source))
+                return
             target = result_history.replacement(source, result_history.replacements(fresh["items"])) if source else None
             if (fresh["stale"] or not target or (source.get("hidden") and not show_removed)
                     or result_history.identity(target) != result_history.identity(expected)):
@@ -2945,7 +2961,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             }, method="PUT")
 
         result_history_ui.render_records(record_kind, chosen, project_names, targets, user, stale,
-                                         open_replacement, save_label)
+                                         open_history_job, save_label)
         return
     selected_jobs = st.session_state.setdefault("cluster-results-selected", {})
     row_by_ref = {_results_job_reference(row): row for row in rows}

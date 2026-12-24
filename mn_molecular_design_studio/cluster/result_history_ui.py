@@ -14,8 +14,13 @@ def choose_records(rows, show_removed):
     counts = Counter(kind for row, kind in groups if show_removed or not row.get("hidden"))
     selected = "Current"
     if any(kind != "Current" for kind in counts):
+        kinds = ["Current", "Migrated", "Retired", "Test", "Unavailable"]
+        if counts["Unconfirmed"]:
+            kinds.append("Unconfirmed")
+        elif st.session_state.get("cluster-results-records") == "Unconfirmed":
+            st.session_state["cluster-results-records"] = "Current"
         selected = st.segmented_control(
-            "Job records", ["Current", "Migrated", "Retired", "Test", "Unavailable"],
+            "Job records", kinds,
             format_func=lambda kind: f"{kind} · {counts[kind]}",
             default="Current", required=True, key="cluster-results-records", persist_state="session",
             help="Counts are individual jobs before filters. Current runs may group multiple jobs.",
@@ -44,12 +49,14 @@ def _edit_label(row, kind, key, save_label):
                 st.rerun(scope="app")
 
 
-def render_records(kind, rows, project_names, lookup, user, stale, open_replacement, save_label):
+def render_records(kind, rows, project_names, lookup, user, stale, open_job, save_label):
     explanations = {
         "Migrated": "Studio keeps these files in its own workdir. Each replacement job can contain multiple original runs.",
         "Retired": "An administrator marked these missing runs as intentionally retired.",
         "Test": "These records are verified test runs or were labelled as tests by an administrator.",
         "Unavailable": "The owning workstation could not find the original job folder. The reason is unconfirmed.",
+        "Unconfirmed": "The last status is at least a day old and the workstation reported an empty scheduler. "
+                       "No final outcome was recorded. Refresh to check again.",
     }
     st.caption(explanations[kind])
     if not rows:
@@ -82,7 +89,15 @@ def render_records(kind, rows, project_names, lookup, user, stale, open_replacem
             info.text(config.display_text(name))
             info.caption(f"{project} · {workstation} · {date} · {str(row.get('status')).title()}")
             info.text(f"{row.get('task_group')}/{row.get('run_id')}")
-            if kind == "Migrated":
+            if kind == "Unconfirmed":
+                if row.get("data_state") == "not_found":
+                    info.caption("Original folder unavailable")
+                elif not stale and row.get("availability") == "online" and row.get("data_state") == "present":
+                    if action.button("Open record", key="unconfirmed-" + key):
+                        open_job(row)
+                else:
+                    info.caption("Refresh when the owning workstation is online.")
+            elif kind == "Migrated":
                 if row.get("migration_target") == "prerequisite":
                     info.caption("Retained prerequisite in Studio’s workdir. No standalone replacement.")
                 elif not stale and (target := history.replacement(row, lookup)):
@@ -90,7 +105,7 @@ def render_records(kind, rows, project_names, lookup, user, stale, open_replacem
                     destination = f"{name} ({target['run_id']})" if name else target["run_id"]
                     info.caption("Stored as a replicate in " + destination)
                     if action.button("Open replacement", key="replacement-" + key):
-                        open_replacement(row, target)
+                        open_job(row, target)
                 else:
                     info.caption("The replacement is unavailable in this view. Refresh when the workstation is online.")
             elif kind == "Test" and history.category(row, {}) == "Test":

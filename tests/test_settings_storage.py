@@ -126,6 +126,18 @@ def test_shared_history_uses_my_results_categories_without_read_side_effects(fol
         assert db.execute("SELECT count(*) FROM records").fetchone()[0] == 2
 
 
+def test_recorded_status_includes_hidden_and_separates_folder_state(folders):
+    store = Store()
+    node = store.enroll("Local")["node_id"]
+    jobs = [dict(task_group="task", run_id=str(i), status=status, hidden=i == 0)
+            for i, status in enumerate(("paused", "queued", "completed"))]
+    store.heartbeat(node, {}, jobs)
+    store.heartbeat(node, {}, jobs[1:], known_references=["task/1", "task/2"])
+    rows = storage.recorded_activity(config.home() / "coordinator.sqlite3")
+    assert [(r["Last status"], r["Folder"], r["Hidden"]) for r in rows] == [
+        ("Paused", "Missing", 1), ("Queued", "Present", 0)]
+
+
 def test_snapshot_sets_exclude_links_and_require_readable_schema(tmp_path):
     sample = tmp_path / "sample-job_catalog.sqlite3"
     with sqlite3.connect(sample) as db:

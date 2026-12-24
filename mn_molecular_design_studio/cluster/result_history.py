@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import time
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
@@ -153,7 +154,26 @@ def valid_target(value):
     return isinstance(value, str) and (value == "prerequisite" or bool(re.fullmatch("[a-f0-9]{64}", value)))
 
 
+def unconfirmed(row):
+    """Keep ambiguous historical statuses distinct from cancellations and live work."""
+    if (row.get("status") not in {"queued", "paused", "running"} or not row.get("node_id")
+            or not row.get("run_id") or row.get("task_group") in (None, "pending")):
+        return False
+    idle_at = row.get("scheduler_idle_at")
+    # Store verifies freshness at fetch time. Keep the category stable while
+    # browsing the same snapshot, including on slow connections.
+    if type(idle_at) not in (int, float):
+        return False
+    try:
+        updated = datetime.fromisoformat(row.get("updated_at") or row.get("created_at"))
+    except (TypeError, ValueError):
+        return False
+    return updated.tzinfo is not None and idle_at - updated.timestamp() >= 86400
+
+
 def category(row, labels=None):
+    if unconfirmed(row):
+        return "Unconfirmed"
     if (row.get("status") not in ("completed", "succeeded", "failed", "cancelled", "canceled")
             or row.get("data_state") != "not_found"):
         return "Current"

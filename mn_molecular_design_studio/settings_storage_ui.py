@@ -170,12 +170,20 @@ def _catalog(settings, current):
         return
     st.markdown("**Shared Results history**")
     try:
+        activity = storage.recorded_activity(config.home() / "coordinator.sqlite3")
         records, indexed, counts = storage.history_counts(config.home() / "coordinator.sqlite3",
                                                            config.home() / "replication.sqlite3")
     except sqlite3.Error:
         st.warning("The shared catalog could not be read. Check the workstation services.")
         return
     st.caption(f"{records:,} records · {indexed:,} indexed for search. Includes hidden jobs and historical entries.")
+    if activity:
+        with st.expander("Recorded job statuses"):
+            st.caption("These are saved statuses. Check the shared scheduler in Workstations for the live queue. "
+                       "My Results → History → Unconfirmed shows old statuses after a recent idle report.")
+            st.dataframe(activity, hide_index=True, width="stretch")
+            st.caption("Hidden records are included in these counts. Check the original folder and owner "
+                       "before retiring a record. A missing folder alone does not establish a cancellation.")
     if records != indexed:
         st.warning("The search index is incomplete. Check the owning workstation before rebuilding it.")
     with st.container(horizontal=True):

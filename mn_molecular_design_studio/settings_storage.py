@@ -107,6 +107,20 @@ def check_runs(catalog, root, offset=0, limit=200):
     return len(rows), problems
 
 
+def recorded_activity(shared):
+    """Count catalog labels, not live queue entries, without parsing result payloads."""
+    with _reader(shared) as db:
+        return [{"Last status": state.title(), "Folder": "Missing" if files == "not_found" else
+                 "Present" if files == "present" else "Unknown", "Records": count,
+                 "Hidden": hidden, "Newest submission": str(newest or "")[:10] or "—"}
+                for state, files, count, hidden, newest in db.execute("""
+                    SELECT i.status, j.data_state, count(*), sum(i.hidden), max(i.created_at)
+                    FROM job_search_index i JOIN jobs j ON i.job_id=j.id
+                    WHERE i.status IN ('paused','running','queued')
+                    GROUP BY i.status,j.data_state ORDER BY i.status,j.data_state
+                """)]
+
+
 def history_counts(shared, replica):
     """Apply the same historical labels as My Results without migrating legacy records."""
     labels = {}
