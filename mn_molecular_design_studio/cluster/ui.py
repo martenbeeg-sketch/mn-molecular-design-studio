@@ -20,6 +20,7 @@ import pandas as pd
 import streamlit as st
 
 from mn_molecular_design_studio import workspace_controls as controls_ui
+from mn_molecular_design_studio.pipeline_outcome import display_status
 
 from . import config, progress as job_progress, result_history, result_history_ui, transport
 from .workstation_access import activity as _activity
@@ -3137,7 +3138,7 @@ def _render_runs_content(user, token, local_search, *, elapsed_label=None, elaps
             else:
                 table_row.update({
                 "Code": str(row.get("job_code") or ""),
-                "Status": str(row.get("status") or "unknown").replace("_", " ").title(),
+                "Status": display_status(row),
                 "Elapsed": elapsed_label(row) if elapsed_label else "—",
                 "Updated": elapsed_since(row) if elapsed_since else "",
                 "Workstation": config.display_name(row.get("node_name") or "Not assigned"),
@@ -3557,7 +3558,7 @@ def render_job(reference, user, token, submit, *, projects=()):
         tool=display_tool_label(row), pipeline=config.display_text(str(row.get("pipeline_name") or "")),
         run_id=row.get("run_id") or jid, submitted=submitted.strftime("%d %b %Y · %H:%M") if submitted else "",
         location=row.get("location") or "",
-        context=(("Status", str(row.get("status") or "unknown").replace("_", " ").title()),
+        context=(("Status", display_status(row)),
                  ("Project", project),
                  ("Workstation", config.display_name(row.get("node_name") or "Not assigned")),
                  ("Data availability", str(row.get("availability") or "unknown").replace("_", " ").title())),
@@ -3660,7 +3661,9 @@ def render_job(reference, user, token, submit, *, projects=()):
             except ValueError as exc:
                 st.warning(str(exc))
                 return
-            render_summary(output_panel, inspected, **output_context)
+            inspected_context = (("Status", display_status(row, result=data.get("result"))),
+                                 *output_context["context"][1:])
+            render_summary(output_panel, inspected, **dict(output_context, context=inspected_context))
             if view == "Run details":
                 record = data.get("result") or {}
                 metrics = {**(row.get("metrics") or {}), **(record.get("metrics") or {})}
@@ -3671,12 +3674,14 @@ def render_job(reference, user, token, submit, *, projects=()):
                 outputs = (data.get("result") or {}).get("outputs") or {}
                 graph = ((data.get("input") or {}).get("params") or {}).get("graph") or {}
                 execution = {"nodes": outputs.get("pipeline_nodes") or {},
+                             "shared_campaign": outputs.get("shared_campaign"),
+                             "comparison_status": outputs.get("comparison_status"),
                              "target_groups": outputs.get("target_groups") or []}
                 if view == "Steps":
                     from mn_molecular_design_studio.pipeline_run_results_ui import origin_links, render_pipeline_steps
                     directory = (data.get("job") or {}).get("run_dir")
                     origin_links(reference, graph, row.get("project_id"), user["id"])
-                    render_pipeline_steps(reference, row, graph, execution, [],
+                    render_pipeline_steps(reference, row, graph, execution, [], history=data.get("pipeline_history"),
                                           run_dir=Path(directory) if directory else None, user_id=user["id"])
                     return
                 md_batch_analyses = [report for report in outputs.get("md_analyses", []) if report.get("pipeline_batch_id")]

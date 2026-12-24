@@ -7,6 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from mn_molecular_design_studio import pipeline_run_results
+from mn_molecular_design_studio.pipeline_outcome import ISSUES as _ISSUES
 from mn_molecular_design_studio.pipeline_display import prediction_label, recorded_predictions, step_labels
 from mn_molecular_design_studio.cluster import config
 from mn_molecular_design_studio.data_browser_table import table_csv
@@ -48,12 +49,14 @@ def _status(value):
     return str(value or "unknown").replace("_", " ").capitalize()
 
 
-_ISSUES = {"failed", "blocked", "cancelled", "canceled", "interrupted", "partial", "lost", "aborted", "error"}
-
-
 def _needs_review(step):
     return step["status"].lower() in _ISSUES or any(
         count and status.lower() in _ISSUES for status, count in step["worker_batch_statuses"].items())
+
+
+def _review_count(issues, steps):
+    verb = "needs" if len(issues) == 1 else "need"
+    return f"{len(issues):,} of {len(steps):,} steps {verb} review."
 
 
 def _step_controls(steps, key):
@@ -62,7 +65,7 @@ def _step_controls(steps, key):
     issues = [step for step in steps if _needs_review(step)]
     if issues:
         message, jump = st.columns([3, 2], vertical_alignment="center")
-        message.warning(f"{len(issues):,} of {len(steps):,} steps have a recorded issue or an affected batch.")
+        message.warning(_review_count(issues, steps))
         jump.button("Inspect first issue", key=key + "-first-issue", width="stretch",
                     on_click=st.session_state.update, kwargs={key: issues[0]["id"], key + "-search": "",
                                                             key + "-status": []})
@@ -178,6 +181,8 @@ def _render_batches(batches, key, parent_ref, step_label, user_id):
     counts = Counter(_status(row["status"]) for row in batches)
     st.markdown("**Batches**")
     st.caption(" · ".join(f"{n:,} {state.lower()}" for state, n in counts.items()))
+    if "Unconfirmed" in counts:
+        st.caption("This run has ended. Unconfirmed batches have no verified final worker status.")
     workstations = {node["id"]: node.get("name") or node["id"]
                     for node in st.session_state.get(f"cluster-nodes-snapshot:{user_id}", [])
                     if isinstance(node, dict) and node.get("id")}
@@ -342,7 +347,35 @@ def render_step_highlights(parent_ref, parent, graph, execution):
                              key + "-status": [], key + "-target": ""},))
 
 
-def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_dir=None, user_id=None):
+def _campaign_card(execution, status):
+    from mn_molecular_design_studio.pipeline_monitor import campaign_progress
+
+    report = campaign_progress(execution, status)
+    if not report:
+        return
+    with st.container(border=True, gap="xsmall"):
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.markdown("**Campaign progress**", width="content")
+            st.badge(report["badge"], color=report["color"])
+            st.space("stretch")
+            st.markdown(f"**{report['heading']}**", width="content")
+        if report["fraction"] is not None:
+            st.progress(report["fraction"])
+        if report["details"]:
+            st.write(" · ".join(report["details"]))
+        if report["limits"]:
+            st.caption(" · ".join(report["limits"]))
+        if report["linked"]:
+            st.caption("Source · Linked job report")
+
+
+def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_dir=None, user_id=None, history=None):
+    from .pipeline_history import read_history, with_history
+
+    if not parent_ref.startswith("cluster:"):
+        history = read_history(parent, execution, run_dir)
+    execution = with_history(execution, history)
+    _campaign_card(execution, parent.get("status"))
     key = f"pipeline-run-step-{parent_ref}"
     view = pipeline_run_results.project_steps(parent_ref, parent, graph, execution, linked,
                                               run_dir=run_dir, step_id=st.session_state.get(key))
@@ -606,6 +639,7 @@ def render_monitor(row, graph, component, diagnostics, user_id, submit_api=None,
     from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json_raw
     from mn_molecular_design_studio.logical_runs import TERMINAL
     from mn_molecular_design_studio.pipeline_monitor import monitor_graph
+    from mn_molecular_design_studio.pipeline_history import read_history, with_history
 
     directory = Path(row["run_dir"])
     reference = _job_details_reference(row)
@@ -616,6 +650,7 @@ def render_monitor(row, graph, component, diagnostics, user_id, submit_api=None,
     @st.dialog("Step details", width="large")
     def inspect(step_id):
         execution = read_json_raw(directory / "graph_execution.json")
+        execution = with_history(execution, read_history(row, execution, directory))
         view = pipeline_run_results.project_steps(reference, row, graph, execution, linked, run_dir=directory,
                                                   step_id=step_id)
         if not view.get("step"):
@@ -635,11 +670,13 @@ def render_monitor(row, graph, component, diagnostics, user_id, submit_api=None,
         if current != row.get("status") or (not graph.get("nodes") and
                                            read_json_raw(directory / "graph_snapshot.json").get("nodes")):
             st.rerun(scope="app")
-        monitor = monitor_graph(reference, {**row, "status": current}, graph, execution, linked)
+        display = with_history(execution, read_history(row, execution, directory))
+        monitor = monitor_graph(reference, {**row, "status": current}, graph, display, linked)
         if st.session_state.get("pipeline-recovery-notice") == row.get("run_id") and row.get("run_id"):
             st.session_state.pop("pipeline-recovery-notice")
             st.success("Recovery queued. Successful work stays with this run.")
         recovery_controls({**row, "status": current}, graph, execution, user_id, submit_api, can_submit=can_submit)
+        _campaign_card(display, current)
         if not monitor["cards"]:
             if current in TERMINAL:
                 st.info("No steps were recorded for this run. Open results to review its files and logs.")
@@ -652,6 +689,8 @@ def render_monitor(row, graph, component, diagnostics, user_id, submit_api=None,
                 st.badge("Updating every 5 seconds", color="blue")
             st.space("stretch")
             issues = [c for c in monitor["cards"] if c["tone"] == "issue"]
+            if issues and current in {"completed", "succeeded"}:
+                st.caption(_review_count(issues, monitor["cards"]))
             jump = issues and st.button("Inspect first issue", key=key + "-first")
         event = component(monitor=monitor, key=key + "-canvas", default=None) or {}
         st.caption("Select a step to see its inputs, outputs, workers and batches.")

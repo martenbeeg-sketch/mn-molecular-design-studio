@@ -45,7 +45,8 @@ def test_untrusted_catalog_fields_are_not_opened_or_given_to_the_client(monkeypa
     item = overview.overview_item(row, project="A", tool="Pipeline", files="Offline")
     assert item["facts"] == ["1 failed step", "42 result records"]
     assert item["title"] == row["campaign_name"] and "private" not in repr(item)
-    assert item["files"] == "Offline" and item["status"] == "Completed"
+    assert item["files"] == "Offline" and item["status"] == "Completed with issues"
+    assert item["group"] == "Completed" and item["issues"]
     group = overview.overview_item(row, project="A", tool="Pipeline", collection="3/5 complete")
     assert group["facts"] == ["3/5 complete"]
     assert group["action"] == "Jobs"
@@ -59,6 +60,42 @@ def test_overview_rejects_stale_pages_invalid_indexes_and_unavailable_actions():
     for invalid in [None, -1, 1, 2, False, "0"]:
         assert overview._choice(dict(event, index=invalid), items, "shown") is None
     assert overview._choice(dict(event, action="delete"), items, "shown") is None
+
+
+def test_pipeline_issue_label_is_scoped_and_keeps_the_recorded_status(tmp_path):
+    from mn_molecular_design_studio.pipeline_outcome import WITH_ISSUES, display_status
+
+    directory = tmp_path / "campaign" / "sample"
+    directory.mkdir(parents=True)
+    row = dict(status="completed", tool="visual_pipeline", task_group="campaign",
+               run_id="sample", run_dir=str(directory))
+    path = directory / "graph_execution.json"
+    path.write_text(json.dumps({"comparison_status": "partial", "nodes": {"a": {"output": "x" * 100000}}}))
+    item = overview.overview_item(row, project="P", tool="Pipeline", local_root=tmp_path)
+    assert item["status"] == WITH_ISSUES and item["group"] == "Completed"
+    assert row["status"] == "completed" and not row.get("pipeline_with_issues")
+    assert display_status(row) == "Completed"  # No local authority to open paths.
+    assert display_status(dict(row, run_id="../sample"), local_root=tmp_path) == "Completed"
+    assert display_status(dict(row, status="failed"), local_root=tmp_path) == "Failed"
+    assert display_status(dict(row, tool="other"), local_root=tmp_path) == "Completed"
+    assert display_status(dict(row, pipeline_with_issues=True)) == WITH_ISSUES
+    path.rename(tmp_path / "elsewhere")
+    path.symlink_to(tmp_path / "elsewhere")
+    assert display_status(row, local_root=tmp_path) == "Completed"
+
+
+def test_completed_pipeline_distinguishes_final_partial_batch_from_recovered_retry():
+    from mn_molecular_design_studio.pipeline_outcome import WITH_ISSUES, display_status
+
+    row = dict(status="completed", tool="visual_pipeline")
+    batch = {"status": "completed", "attempts": [{"status": "failed"}, {"status": "completed"}]}
+    step = {"status": "completed", "batches": [batch]}
+    result = {"outputs": {"pipeline_nodes": {"a": step}}}
+    assert display_status(row, result=result) == "Completed"
+    batch["status"] = "partial"
+    assert display_status(row, result=result) == WITH_ISSUES
+    assert display_status(row, result={"outputs": {"comparison_status": "partial"}}) == WITH_ISSUES
+    assert display_status(row, result={"metrics": {"failed_steps": 0}}) == "Completed"
 
 
 def test_quick_statuses_keep_unknowns_and_empty_selections_distinct():

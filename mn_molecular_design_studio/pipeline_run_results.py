@@ -93,6 +93,10 @@ def _batch_results(batches, parent_ref, run_dir, remote_node):
         )
         trajectories = (batch.get("tile_run") or {}).get("trajectory_paths") or []
         allocation = attempt.get("allocation") or {}
+        detail = batch.get("error") or attempt.get("error") or batch.get("wait_reason") or ""
+        if entry["status"] == "unconfirmed":
+            last = str(batch.get("status") or "unknown").replace("_", " ")
+            detail = f"Last recorded as {last}. No final worker status was available."
         rows.append({
             "number": index, "result_reference": reference if reference != parent_ref else None,
             "status": entry["status"], "output_count": len(trajectories) or batch.get("candidate_count"),
@@ -100,7 +104,7 @@ def _batch_results(batches, parent_ref, run_dir, remote_node):
             "cpu_cores": allocation.get("cpu_cores"), "gpu_device": allocation.get("gpu_device"),
             "workstation_id": worker.get("node_id") or batch.get("worker") or attempt.get("worker"),
             "workstation_name": worker.get("node_name"),
-            "attempt_count": len(attempts), "detail": batch.get("error") or attempt.get("error") or batch.get("wait_reason") or "",
+            "attempt_count": len(attempts), "detail": detail,
         })
     return rows
 

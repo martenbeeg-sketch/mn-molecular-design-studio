@@ -2723,7 +2723,7 @@ def _merge_pipeline_runs(rows, local_node_id):
             existing = dict(row)
             merged.append(existing)
         else:
-            for field in ("node_name", "pipeline_graph_id"):
+            for field in ("node_name", "pipeline_graph_id", "pipeline_with_issues"):
                 if not existing.get(field) and row.get(field):
                     existing[field] = row[field]
         if execution:
@@ -2814,7 +2814,14 @@ def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, 
             snapshot = _pipeline_run_graph(row)
             _navigate_to_job_details(reference, final_results=(snapshot or graph or {}).get("template_id") == "unidock_active_learning")
 
+    from .pipeline_outcome import WITH_ISSUES, completed_with_issues
+    from .runtime import runs_root
+    local_root = runs_root()
+
     def status(row):
+        if completed_with_issues(row, local_root=local_root if row.get("run_dir") else None):
+            st.badge(WITH_ISSUES, color="orange")
+            return
         value = row.get("status") or "submitted"
         color = {"completed": "green", "succeeded": "green", "failed": "red", "partial": "orange",
                  "running": "blue", "paused": "orange"}.get(value, "gray")
@@ -2899,33 +2906,10 @@ def _render_pipeline_run_progress(run_dir, snapshot):
         st.warning("Comparison partially completed: successful branches are available in Results. Failed branches and their errors are listed below.")
     shared_progress = execution.get('shared_campaign')
     if isinstance(shared_progress, dict):
-        objective_type = shared_progress.get('objective_type', 'accepted')
-        target = max(1, int(shared_progress.get('objective_target') or shared_progress.get('accepted_target') or shared_progress.get('generated_target') or 1))
-        count = int(shared_progress.get('generated_designs') or 0) if objective_type == 'generated' else int(shared_progress.get('unique_accepted') or 0)
-        count_label = 'generated designs' if objective_type == 'generated' else 'unique passing designs'
-        if objective_type == 'time':
-            remaining = shared_progress.get('remaining_seconds')
-            st.caption(f"Timed campaign · {shared_progress.get('generated_designs', 0)} generated · "
-                       + (f"{remaining / 60:.1f} minutes remaining" if remaining is not None else str(shared_progress.get('status'))))
-        else:
-            st.progress(min(1.0, count / target), text=f"Shared objective · {count}/{target} {count_label} · {shared_progress.get('status', 'running')}")
-        if objective_type == 'generated':
-            scheduler_text = (f"Scheduler generation jobs {shared_progress.get('scheduler_jobs_active', 0)}/"
-                              f"{shared_progress.get('max_concurrent_generation_jobs', 0)} active · "
-                              f"scientifically passing {shared_progress.get('scientifically_passing_designs', 0)} · "
-                              f"scientific rejects {shared_progress.get('scientifically_rejected_designs', 0)}")
-        else:
-            scheduler_text = (f"Attempts {shared_progress.get('attempts_authorized', 0)}/{shared_progress.get('max_attempts', 0)} · "
-                              f"active {shared_progress.get('attempts_active', 0)} generation and {shared_progress.get('validations_active', 0)} validation jobs · "
-                              f"scientific rejections {shared_progress.get('unique_rejected', 0)} · "
-                              f"duplicate sequences {shared_progress.get('duplicate_candidates', 0)}")
-        compute_seconds = shared_progress.get('compute_seconds')
-        compute_text = f"GPU compute {float(compute_seconds):.1f}s" if compute_seconds is not None else 'GPU compute unavailable for this native route'
-        st.caption(scheduler_text + ' · '
-            f"native rejections {shared_progress.get('native_rejected_unique', 0) + shared_progress.get('generated_native_rejected', 0)} · "
-            f"native pass {shared_progress.get('generated_native_pass', 0)} · "
-            f"native filter unavailable {shared_progress.get('generated_native_filter_unavailable', 0)} · "
-            + compute_text)
+        # Overall progress is shown above the canvas. Keep the breakdown here.
+        from .pipeline_monitor import campaign_diagnostics
+
+        st.caption(campaign_diagnostics(shared_progress))
         if shared_progress.get('per_generator'):
             st.dataframe([
                 {'Generator branch': branch, **counts}

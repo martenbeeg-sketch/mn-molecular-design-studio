@@ -925,6 +925,15 @@ def test_agent_publishes_graph_batch_receipts_when_execution_changes(monkeypatch
     config.atomic_json(path, {"nodes": {"refold": {"batches": [{"cluster_job_id": "job-id"}]}}})
     updated = agent.catalog()[0]
     assert updated["pipeline_batch_jobs"] == {"job-id": "refold"}
+    assert not updated["pipeline_with_issues"]
+    monkeypatch.setattr(job_catalog, "search_jobs", lambda **kwargs: {
+        "items": [dict(task_group="campaign", run_id="run", run_dir=str(run), tool="visual_pipeline",
+                       status="completed")], "total": 1})
+    config.atomic_json(path, {"comparison_status": "partial", "nodes": {"one": {"status": "partial"}}})
+    finished = agent.catalog()[0]
+    assert finished["pipeline_with_issues"] and finished["status"] == "completed"
+    agent._published["campaign/run"] = tuple(finished["_signature"])
+    assert agent.catalog() == []
 
 
 @pytest.mark.parametrize("auth_mode,expected_development", [("production", False), ("development", True)])

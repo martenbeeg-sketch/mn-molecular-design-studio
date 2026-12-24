@@ -95,6 +95,15 @@ async function layout(browser) {
     assert.doesNotMatch(await main().innerText(), /Capabilities/);
     await exact("Runs", main()).click();
     await ready();
+    async function checkCampaign() {
+        await exact("Campaign progress", main()).waitFor();
+        const summary = await main().innerText();
+        assert.match(summary, /Goal reached/);
+        assert.match(summary, /Generated\s+20 \/ 20/);
+        assert.match(summary, /Evaluated 18 · Passed 12 · Rejected 5 · Unresolved 1/);
+        assert.match(summary, /Attempts authorized 24 \/ 30/);
+    }
+    await checkCampaign();
     // Click through the read-only React Flow pane using normal browser hit testing.
     const prediction = canvas().getByRole("button", { name: /Predictions · Completed · 4 sequence–compound pairs · 20 outputs/ });
     await prediction.click();
@@ -105,6 +114,10 @@ async function layout(browser) {
     await inspector.waitFor({ state: "hidden" });
     await button("Open results").click();
     await text("Back to pipeline runs").waitFor();
+    await exact("Steps", main()).click();
+    await ready();
+    await checkCampaign();
+    console.log("PASS campaign status and counts match in Runs and My Results");
     console.log("PASS student run monitor, recorded pairs and Results handoff");
     console.log("PASS Compact student layout and Full student permissions");
 }

@@ -3571,6 +3571,9 @@ def _render_runs() -> None:
         return
 
     start_index = offset
+    from mn_molecular_design_studio.pipeline_outcome import display_status
+    from mn_molecular_design_studio.runtime import runs_root
+    result_root = runs_root().resolve()
     display_rows = [
         {
             "Job name": row.get("campaign_name") or row.get("tool") or row.get("job_type") or "Job",
@@ -3578,7 +3581,7 @@ def _render_runs() -> None:
             "Tool": display_tool_label(row),
             "Pipeline": row.get("pipeline_name") or "—",
             "#": str(row.get("job_code") or ""),
-            "Status": str(row.get("status", "unknown")).title(),
+            "Status": display_status(row, local_root=result_root),
             "Submitted": _job_submitted_label(row.get("created_at")),
             "Time elapsed": _job_elapsed_label(row),
             "Stage": row.get("current_phase") or row.get("current_engine") or "—",
@@ -5958,9 +5961,11 @@ def _render_job_details() -> None:
     is_pipeline = str(job.get("tool")) == "visual_pipeline"
     foldseek_summary = details.get("foldseek_summary")
     ensemble_count = run_summary.trajectory_count
+    from mn_molecular_design_studio.pipeline_outcome import display_status
+    from mn_molecular_design_studio.runtime import runs_root
     render_summary(st, run_summary, tool=display_tool_label(job), pipeline=job.get("pipeline_name"),
                    run_id=run_id, submitted=submitted,
-                   context=(("Status", str(job.get("status", "unknown")).replace("_", " ").title()),
+                   context=(("Status", display_status(job, result=result, local_root=runs_root().resolve())),
                             ("Time elapsed", _job_elapsed_label(job)), ("Project", project_name)))
     failure = job_failure_reason(job.get("status"), metadata, result)
     tool_presets_ui.result_guide(job.get("status"), failure, reference=reference, job=job, metadata=metadata,
