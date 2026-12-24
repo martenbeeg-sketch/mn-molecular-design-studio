@@ -3675,6 +3675,11 @@ _TEMPLATE_INPUT_FIELDS = {
     "md_selections", "compound_name", "design_yaml", "target_msa_a3m", "rna_secondary_structure",
     "pharmacophore_query", "ligand_key", "binder_template", "contacts", "bioemu2_contacts", "bioemu2_potentials",
     "motif_atom_spec", "motif_contig", "scaffold_edits", "scaffold_name",
+    "source_segments", "expected_source_sha256", "structure_templates", "input_preparation_history_text",
+    "campaign_name", "library_name", "job_name", "compound_id", "candidate_ids", "chain_id",
+    "ligand_value", "ligand_ccd_overrides", "receptor_selection", "contact_residue", "contact_atom",
+    "preparation_recipe", "residue_mapping", "redesign_residues", "fixed_atoms", "uniprot",
+    "pharmacophore_json", "pharmacophore_posp", "json_config", "yaml_protocol", "accept_alphafold3_terms",
     "center_x", "center_y", "center_z", "size_x", "size_y", "size_z",
 }
 
