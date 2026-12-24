@@ -18,6 +18,7 @@ from mn_molecular_design_studio.binder_pipeline import (
 )
 from mn_molecular_design_studio.runtime import app_home
 from mn_molecular_design_studio.pipeline_recipes import RECIPES
+from mn_molecular_design_studio.pipeline_template_sync import Gallery
 from mn_molecular_design_studio.rfd4_proteina_input import (
     CUDA_FOLDING_LABEL, CUDA_FOLDING_WORKFLOW, CUDA_LABEL, CUDA_TASKS_EXCLUDED, CUDA_WORKFLOW,
     DESIGN_COUNT_DEFAULT, DESIGN_COUNT_MAX, DESIGN_CPU_DEFAULT, GENERATION_ONLY_LABEL, GENERATION_ONLY_WORKFLOW,
@@ -3616,11 +3617,11 @@ def _stable_starter_ids(graph):
         group["members"] = [replacements.get(member, member) for member in group["members"]]
 
 
-def get_shared_pipeline_template(template_id: str) -> dict:
+def get_shared_pipeline_template(template_id: str, *, gallery=None) -> dict:
     path = _shared_template_path(template_id)
     points = shared_template_starting_points(template_id)
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
+        record = (gallery or Gallery(path.parent)).read(path)
         # Older publications may still contain selections. Keep their revision
         # for optimistic locking, but never send those inputs to a new reader.
         record["graph"] = _portable_template_graph(record["graph"])
@@ -3646,15 +3647,17 @@ def get_shared_pipeline_template(template_id: str) -> dict:
     return record
 
 
-def shared_template_ids():
-    for path in _shared_template_root().glob("*.json"):
-        if re.fullmatch(r"[a-f0-9]{32}", path.stem):
-            yield path.stem
+def shared_template_ids(*, gallery=None):
+    for key in (gallery or Gallery(_shared_template_root())).ids():
+        if re.fullmatch(r"[a-f0-9]{32}", key):
+            yield key
     yield from SHARED_TEMPLATE_STARTERS
 
 
 def list_shared_pipeline_templates() -> list[dict]:
-    records = [_template_summary(get_shared_pipeline_template(key)) for key in shared_template_ids()]
+    gallery = Gallery(_shared_template_root())
+    records = [_template_summary(get_shared_pipeline_template(key, gallery=gallery))
+               for key in shared_template_ids(gallery=gallery)]
     return sorted(records, key=lambda item: item.get("saved_at", ""), reverse=True)
 
 
@@ -3751,8 +3754,6 @@ def _portable_template_graph(graph):
 def save_shared_pipeline_template(graph: dict, *, template_id: str | None = None,
                                   name: str | None = None, expected_revision: str | None = None) -> dict:
     """Publish a portable recipe or update the same shared template revision."""
-    from mn_molecular_design_studio.cluster.config import atomic_json
-
     graph = _portable_template_graph(graph)
     name = graph["name"] if name is None else name
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 160:
@@ -3771,11 +3772,13 @@ def save_shared_pipeline_template(graph: dict, *, template_id: str | None = None
         _require_pipeline_revision(expected_revision)
     path = _shared_template_path(template_id)
     graph = {**graph, "name": name}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with (path.parent / ".templates.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    gallery = Gallery(path.parent)
+    if gallery.replica:
+        from .pipeline_template_library import preview
+        graph = dict(preview(graph), name=name, id=template_id if re.fullmatch(r"[a-f0-9]{32}", template_id) else graph["id"])
+    with gallery.edit():
         try:
-            current = get_shared_pipeline_template(template_id)
+            current = get_shared_pipeline_template(template_id, gallery=gallery)
         except LookupError:
             current = None
         if current:
@@ -3789,7 +3792,7 @@ def save_shared_pipeline_template(graph: dict, *, template_id: str | None = None
                   "saved_at": datetime.now(timezone.utc).isoformat()}
         if current and "description" in current:
             record["description"] = current["description"]
-        atomic_json(path, record)
+        gallery.write(path, record)
         if (points := shared_template_starting_points(template_id)):
             record["starting_points"] = points
     return record
@@ -3821,9 +3824,10 @@ def use_shared_pipeline_template(template_id: str) -> dict:
 
 def list_pipeline_templates(owner_id: str, project_id: str) -> list[dict]:
     templates = []
-    for path in (scope_root(owner_id, project_id) / "templates").glob("*.json"):
+    gallery = Gallery(scope_root(owner_id, project_id) / "templates")
+    for identifier in gallery.ids():
         try:
-            templates.append(_template_summary(json.loads(path.read_text(encoding="utf-8"))))
+            templates.append(_template_summary(gallery.read(gallery.root / f"{identifier}.json")))
         except (OSError, ValueError, TypeError, KeyError):
             continue
     return sorted(templates, key=lambda item: item["created_at"], reverse=True)
@@ -3834,7 +3838,7 @@ def new_pipeline_from_template(owner_id: str, project_id: str, template_id: str)
         raise ValueError("Invalid template ID.")
     path = scope_root(owner_id, project_id) / "templates" / f"{template_id}.json"
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
+        record = Gallery(path.parent).read(path)
     except FileNotFoundError as exc:
         raise LookupError("Pipeline template not found.") from exc
     return template_draft({**record["graph"], "name": record["name"]})

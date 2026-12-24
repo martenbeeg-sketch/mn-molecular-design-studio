@@ -11,6 +11,7 @@ CANVAS = ROOT / "mn_molecular_design_studio/components/pipeline_editor/frontend"
 CHECKS = [
     "test_pipeline_templates.py",
     "test_pipeline_template_library.py",
+    "test_pipeline_template_sync.py",
     "test_pipeline_recipes.py",
     "test_pipeline_template_journey.py",
     "test_pipeline_monitor.py",

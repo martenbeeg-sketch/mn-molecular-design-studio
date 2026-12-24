@@ -1662,6 +1662,7 @@ def _open_template_view(template_id, return_prefix, project_id, *, working_route
 
 def _show_save_pipeline_template(prefix, submit_api, project_id, can_edit_templates):
     from .pipeline_template_library import preview
+    from . import pipeline_template_sync
     from .pipeline_templates_ui import show_diagram
 
     key = prefix + "-template-source"
@@ -1692,17 +1693,25 @@ def _show_save_pipeline_template(prefix, submit_api, project_id, can_edit_templa
         else:
             st.caption("Only you can use it, across your projects." +
                        ("" if project_id else " Choose a project first to share with its members."))
-        name = st.text_input("Template name", max_chars=160, placeholder="Give this workflow a reusable name",
-                             key=key + "-name-" + source["id"]).strip()
         show_diagram(recipe)
         st.write("Keeps steps, connections, method settings and batch sizes.")
         st.caption("Each person chooses their own inputs. Saved selections, results, custom labels and notes are excluded.")
-        save, cancel = st.columns(2)
-        if cancel.button("Cancel", width="stretch", key=key + "-cancel"):
+        if pipeline_template_sync.enabled():
+            st.caption("Templates sync across lab workstations. Offline workstations catch up when they reconnect.")
+        with st.form(key + "-save", border=False):
+            name = st.text_input("Template name", max_chars=160, placeholder="Give this workflow a reusable name",
+                                 key=key + "-name-" + source["id"]).strip()
+            save, cancel = st.columns(2)
+            publish = save.form_submit_button("Save template", type="primary", width="stretch",
+                                              key=prefix + "-publish-template")
+            dismissed = cancel.form_submit_button("Cancel", width="stretch", key=key + "-cancel")
+        if dismissed:
             st.session_state.pop(key, None)
             st.rerun()
-        if save.button("Save template", type="primary", disabled=not name, width="stretch",
-                       key=prefix + "-publish-template"):
+        if publish:
+            if not name:
+                st.error("Enter a template name.")
+                return
             try:
                 saved = submit_api("/api/v1/pipelines/template-library/save", {
                     "graph": recipe, "name": name, "scope": audience.lower(),

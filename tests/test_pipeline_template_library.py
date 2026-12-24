@@ -189,6 +189,8 @@ def test_gallery_limits_access_and_respects_presets_and_private_legacy_copies(ap
     assert shown(other, project) == {"Lab pairs": "Lab"}
     assert shown(api_data["admin"], project) == {"Team pairs": "Project", "Lab pairs": "Lab"}
     assert not shown(student, project, {"nodes": ["results"]})
+    auth.revoke_project_access(project, student["id"], actor=api_data["admin"])
+    assert shown(student, project) == {"My pairs": "Personal", "Lab pairs": "Lab"}
 
 
 def test_student_can_save_personal_template_and_share_separate_project_copy(api_data):
@@ -218,7 +220,8 @@ render_pipeline_builder(owner_id=user["id"], database_user=user, project_selecto
         assert not app.exception and not app.error
 
     def publish(name):
-        next(field for field in app.text_input if field.label == "Template name").set_value(name).run()
+        # A form sends the typed value and the click together, without a prior blur/Enter.
+        next(field for field in app.text_input if field.label == "Template name").set_value(name)
         click("Save template")
 
     assert not app.exception
@@ -226,6 +229,9 @@ render_pipeline_builder(owner_id=user["id"], database_user=user, project_selecto
     control = prefix + "-template-source-scope"
     assert app.segmented_control(key=control).value == "Personal"
     assert app.segmented_control(key=control).options == ["Personal", "Project"]
+    next(b for b in app.button if b.label == "Save template").click().run()
+    assert [e.value for e in app.error] == ["Enter a template name."]
+    assert not library.entries(user, "personal")[0]
     publish("My work")
     assert app.selectbox(key=prefix + "-template-origin").value == "Personal"
     click("Copy or share…")

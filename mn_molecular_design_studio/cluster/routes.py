@@ -14,7 +14,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Res
 from fastapi.responses import FileResponse
 
 from . import bundles, config, result_history, service, tool_presets, workstation_access as access
-from .. import browser_reviews, browser_shortlist_sync as shortlists
+from .. import browser_reviews, browser_shortlist_sync as shortlists, pipeline_template_sync as templates
 from .store import Store, TERMINAL
 
 
@@ -422,6 +422,7 @@ def install(app, current_user, admin_user):
         if payload.get("node_id") != actor["id"] or actor["id"] == config.identity():
             raise HTTPException(403, "A peer can publish only its own resource snapshot.")
         result_history.migrate_local_labels(replica)
+        templates.migrate_local(replica)
         snapshot = payload.get("snapshot", {})
         jobs = payload.get("jobs", [])
         if not isinstance(jobs, list) or len(jobs) > 1000:
@@ -444,11 +445,14 @@ def install(app, current_user, admin_user):
         return {
             **call(access.sync_response, payload.get("snapshot", {})),
             **tool_presets.sync_response(payload.get("snapshot", {})),
+            **({"first_template_seq": templates.first_sequence(replica)}
+               if payload.get("check_templates") and templates.enabled() else {}),
             "node_id": config.identity(), "snapshot": snapshot, "epoch": replica.epoch,
             "reference_probes": store.reference_probes(),
             "replication_features": ["complex-review-annotation.v1", "entity-names.v1", "entity-properties.v1",
                                      OPENMM_PROTOCOL_FEATURE, result_history.LABEL_FEATURE, screening_sync.FEATURE, analysis_sync.FEATURE,
                                      import_history_sync.FEATURE,
+                                     *([templates.FEATURE] if templates.enabled() else []),
                                      *([shortlists.FEATURE] if config.load().get("share_molecular_database", True) else [])],
         }
 
@@ -459,7 +463,7 @@ def install(app, current_user, admin_user):
         include_entity_names: bool = Query(False),
         include_entity_properties: bool = Query(False),
         include_openmm_protocols: bool = Query(False), include_result_labels: bool = Query(False),
-        include_shortlists: bool = Query(False),
+        include_shortlists: bool = Query(False), include_templates: bool = Query(False),
         actor=Depends(node), replica=Depends(peer_replica),
     ):
         response.headers["Cache-Control"] = "no-store"
@@ -471,11 +475,14 @@ def install(app, current_user, admin_user):
             include_entity_properties=include_entity_properties and sharing_enabled,
             include_openmm_protocols=include_openmm_protocols, include_result_labels=include_result_labels,
             include_shortlists=include_shortlists and sharing_enabled,
+            include_templates=include_templates and templates.enabled(),
         )
 
     @router.post("/node/peer/records")
     def receive_records(payload: dict = Body(...), actor=Depends(node), replica=Depends(peer_replica)):
         records = payload.get("records")
+        if isinstance(records, list) and not templates.enabled():
+            records = [r for r in records if not isinstance(r, dict) or r.get("kind") != templates.KIND]
         if not config.load().get("share_molecular_database", True) and isinstance(records, list):
             records = [
                 record for record in records

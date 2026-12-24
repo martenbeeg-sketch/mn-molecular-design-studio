@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import fcntl
 import hashlib
 import json
 import re
 
 from . import pipeline_graph as graphs
 from .auth import require_project_access
-from .cluster.config import atomic_json
+from .pipeline_template_sync import Gallery
 from .workspace import validate_project_id
 
 
@@ -19,7 +18,7 @@ def _digest(*parts):
 
 def _root(user, scope, project_id):
     """Derive the audience from the authenticated account, never a caller-supplied owner."""
-    if not user.get("id"):
+    if not user.get("id") or user.get("disabled"):
         raise PermissionError("Sign in to use templates.")
     if scope == "project":
         if not project_id or not isinstance(project_id, str):
@@ -40,9 +39,9 @@ def _path(root, template_id):
     return root / (template_id + ".json")
 
 
-def _read(path):
+def _read(gallery, path):
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
+        record = gallery.read(path)
     except FileNotFoundError:
         raise LookupError("Template no longer available.") from None
     if not isinstance(record, dict) or record.get("id") != path.stem or not record.get("owner_id"):
@@ -58,21 +57,22 @@ def _public(record, user):
 
 def entries(user, scope, project_id=None, *, include_graph=False):
     items, errors = [], []
-    for path in _root(user, scope, project_id).glob("*.json"):
+    gallery = Gallery(_root(user, scope, project_id))
+    for identifier in gallery.ids():
         try:
-            record = _read(path)
+            record = _read(gallery, _path(gallery.root, identifier))
             item = _public(record, user)
             if include_graph:
                 item["graph"] = graphs.template_draft(record["graph"])
             items.append(item)
         except (OSError, ValueError, TypeError, LookupError):
-            errors.append(path.stem)
+            errors.append(identifier)
     return sorted(items, key=lambda row: row["saved_at"], reverse=True), errors
 
 
 def use(user, scope, template_id, project_id=None):
     path = _path(_root(user, scope, project_id), template_id)
-    return graphs.template_draft(_read(path)["graph"])
+    return graphs.template_draft(_read(Gallery(path.parent), path)["graph"])
 
 
 def preview(graph):
@@ -117,19 +117,33 @@ def save(user, *, scope, name, graph, project_id=None):
     if scope == "lab":
         return graphs._template_summary(graphs.save_shared_pipeline_template(draft, name=name))
 
-    path = _path(root, key)
-    root.mkdir(parents=True, exist_ok=True)
-    with (root / ".templates.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if path.exists():
-            current = _read(path)
+    gallery = Gallery(root)
+    with gallery.edit():
+        existing = gallery.ids()
+        if gallery.replica:
+            # Keep two different recipes saved under the same name while offline.
+            # Retry a known publication by its original ID, including pre-sync files.
+            key = _digest(key, graphs._template_revision(draft))[:32]
+            if key not in existing:
+                for identifier in existing:
+                    try:
+                        prior = _read(gallery, _path(root, identifier))
+                    except (OSError, ValueError, TypeError, LookupError):
+                        continue
+                    if prior["owner_id"] == owner and prior["name"].casefold() == name.casefold():
+                        key = identifier
+                        break
+            draft["id"] = key
+        path = _path(root, key)
+        if key in existing:
+            current = _read(gallery, path)
             if current["owner_id"] == owner and current["graph"] == draft:
                 return _public(current, user)
             raise graphs.PipelineDraftConflictError("You already have a template with this name. Choose another name.")
         saved_at = datetime.now(timezone.utc).isoformat()
         record = dict(id=key, name=name, owner_id=owner, graph=draft, saved_at=saved_at,
                       revision=_digest(saved_at, graphs._template_revision(draft)))
-        atomic_json(path, record)
+        gallery.write(path, record)
         return _public(record, user)
 
 
@@ -142,17 +156,15 @@ def remove(user, *, scope, template_id, expected_revision, project_id=None):
     else:
         root = _root(user, scope, project_id)
     path = _path(root, template_id)  # Built-in Studio keys cannot be removed.
-    if not path.is_file():
-        raise LookupError("Template no longer available.")
-    with (root / ".templates.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    gallery = Gallery(root)
+    with gallery.edit():
         if scope == "lab":
-            current = graphs.get_shared_pipeline_template(template_id)
+            current = graphs.get_shared_pipeline_template(template_id, gallery=gallery)
         else:
-            current = _read(path)
+            current = _read(gallery, path)
             if current["owner_id"] != str(user["id"]):
                 raise PermissionError("Only the author can remove this template.")
         if current["revision"] != expected_revision:
             raise graphs.PipelineDraftConflictError("The template changed. Refresh the gallery and try again.")
-        path.unlink()
+        gallery.write(path, None)
     return {"removed": template_id}

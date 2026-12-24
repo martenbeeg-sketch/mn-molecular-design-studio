@@ -69,13 +69,14 @@ def available(graph, preset):
 def catalog(owner_id, project_id, preset, *, user=None):
     """Read each visible definition independently, without persisting or opening a draft."""
     entries, unavailable = [], []
-    shared = dict.fromkeys(graphs.shared_template_ids(), "")
+    gallery = graphs.Gallery(graphs._shared_template_root())
+    shared = dict.fromkeys(graphs.shared_template_ids(gallery=gallery), "")
     for point in graphs.PROTEIN_DESIGN_STARTING_POINTS:
         for route in point["routes"]:
             shared[route["id"]] = point["label"]
     for key, group in shared.items():
         try:
-            record = graphs.get_shared_pipeline_template(key)
+            record = graphs.get_shared_pipeline_template(key, gallery=gallery)
             graph = record["graph"]
             if not available(graph, preset):
                 continue
@@ -87,6 +88,16 @@ def catalog(owner_id, project_id, preset, *, user=None):
                                     record.get("revision", "")))
         except (ValueError, KeyError, TypeError, LookupError, OSError):
             unavailable.append(key)
+    if user and project_id:
+        from .auth import require_project_access
+
+        if str(user.get("id")) != owner_id:
+            return entries, unavailable
+        try:
+            require_project_access(user, project_id)
+        except PermissionError:
+            # A stale project picker must not expose older per-project copies.
+            project_id = None
     if project_id:
         for item in graphs.list_pipeline_templates(owner_id, project_id):
             try:
