@@ -367,8 +367,44 @@ autosave recovery and versions.
 
 ### Start or resume a small-molecule screen
 
-Open **Pipelines → Templates → Small molecules**. Search for **Hybrid** and
-select **Use template**. Choose the starting point that matches your data.
+Open **Pipelines → Templates → Small molecules**. Use **Start at a stage**
+to find the next step, or leave **All workflows** selected to see connected
+templates. Each template opens an editable draft. Only **Run** submits jobs.
+
+| Stages | What to do |
+|---|---|
+| 1–3 | Prepare a library, choose centroids and screen the compounds. |
+| 4–6 | Review scores, assess the selected poses and filter the recorded interactions. |
+| 7–9 | Screen an additional target, redock hits or compare saved engine poses. |
+| 10 | Rank the shortlist and inspect individual poses in My Results. |
+| 11–13 | Choose a complex, prepare it, run a simulation and review the trajectory. |
+
+For a saved step, open **Choose saved step** in setup. Select a completed
+pipeline and an output in the current project on the workstation holding
+the results. The score distribution and measurement previews sample the
+input. The saved source stays unchanged when you run a new filter. Earlier
+runs without retained geometry cannot supply a pose comparison.
+
+**Compare several targets** under stage 9
+
+1. Expand **Configure target comparison**. Choose an input and 2–10 targets.
+   **Compound library** includes preparation, a Hybrid screen, assessment
+   and filtering. **Selected compounds** starts at redocking. **Saved engine
+   poses** skips the engine jobs. Choose a separate collection for each target.
+2. Name each target and choose engines when running new jobs. The reference
+   target supplies the representative pose. Choose **Report poses** for
+   observation, **Engine agreement** to check agreement within that receptor,
+   or **Pass PoseBusters** to check the representative pose.
+3. For a contact criterion, use the same site across engines on that target.
+   **Require** needs a positive observation. **Avoid** needs a measured
+   absence across all engines. An unknown outcome goes to review.
+4. Choose **Use comparison**. Check the wired inputs, settings and individual
+   batches. Change a criterion on its pose collection or edit the agreement
+   threshold on **Compare targets by compound**. The final filter can use
+   individual target measurements. Target numbers identify columns in the
+   exported assessment table. Review the shortlist before starting MD.
+
+**Other starting points**
 
 | What you have | Template | What you get |
 |---|---|---|

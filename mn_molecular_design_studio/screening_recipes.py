@@ -1,6 +1,15 @@
 """Composable small-molecule gallery stages, with no saved project inputs."""
 from __future__ import annotations
 
+from . import screening_panel as panel, screening_stages as stages
+
+
+ENGINES = {"unidock_pro": "Uni-Dock Pro Hybrid", "rosetta_ligand": "RosettaLigand",
+           "alphafold3": "AlphaFold 3", "mol1": "Mol-1"}
+COMPOUNDS = "Selected compounds"
+LIBRARY = "Compound library"
+PANEL_STARTS = [COMPOUNDS, stages.EVIDENCE, stages.MEASUREMENTS, stages.SCORES, LIBRARY]
+
 
 # Each stage uses the same keys whether it starts a draft or follows another
 # stage. Assemble the whole graph before validation (including the feedback wire).
@@ -104,13 +113,11 @@ class _Screen:
     def redock(self, side, column, compounds, *, paired, reuse_receptor=False):
         if not reuse_receptor:
             self.receptor(side, column + 1, 0)
-        engines = (("unidock_pro", "Uni-Dock Pro Hybrid"), ("rosetta_ligand", "RosettaLigand"),
-                   ("alphafold3", "AlphaFold 3"), ("mol1", "Mol-1"))
         output = side + "-poses"
-        for index, (engine, name) in enumerate(engines):
+        for index, (engine, name) in enumerate(ENGINES.items()):
             key = side + "-" + engine
             self.step(key, "tile_pose_redocking", f"{name} · {side}", column + index, 1, batch=50,
-                      workflow_parameters={"engine": engine})
+                      workflow_parameters={"engine": engine} if paired else {"engine": engine, "export_pose_geometry": True})
             self.inputs(key, side, compounds)
             self.wire(key, output, outlet="pose_evidence" if paired else "out")
         if paired:
@@ -148,6 +155,89 @@ class _Screen:
         for column, (port, label) in enumerate(branches):
             self.step(port, "results", label, center - 1 + column, row, selected_filter_rows_only=port == "out")
             self.wire(source, port, outlet=port)
+
+    def panel_input(self, start, center):
+        if start == COMPOUNDS:
+            self.step("compounds", "compound_set_input", "Compounds to compare", center, 0)
+            self.group_start += 1
+            self.y += 280
+            return
+        screen = self.library_screen() if start == LIBRARY else None
+        measurements = start == stages.MEASUREMENTS
+        self.step("poses", "docked_pose_source", "Saved measurements" if measurements else "Set score cutoff",
+                  center, 0, pose_input=stages.MEASUREMENTS if measurements else stages.SCORES,
+                  pose_limit_per_run=0, connected_score_threshold=None)
+        if screen:
+            self.wire(screen, "poses", "screen")
+        if not measurements:
+            self.step("assess", "docked_pose_assess", "Assess poses and interactions", center, 1, batch=500)
+            self.wire("poses", "assess")
+        row = 1 if measurements else 2
+        self.step("hits", "filter", "Choose which hits to compare", center, row,
+                  metric="posebusters_failed_test_count", operator="<=", threshold=0)
+        self.wire("poses" if measurements else "assess", "hits")
+        self.step("compounds", "compound_set_export", "Collect selected compounds", center, row + 1)
+        self.wire("hits", "compounds")
+        self.group("Choose compounds for comparison", row + 2)
+
+    def panel_target(self, slot, name, engines, criterion, column, width, saved):
+        side = f"receptor-{slot}"
+        middle = column + (width - 1) / 2
+        output = side + "-poses"
+        if saved:
+            self.step(side, "docked_pose_source", f"{name} · saved poses", column, 0, pose_input=stages.EVIDENCE)
+            self.wire(side, output, outlet="pose_evidence")
+        else:
+            self.step(side, "target", f"{name} · receptor", middle - .5, 0)
+            self.step(side + "-ligand", "ligand_sdf_input", f"{name} · reference ligand", middle + .5, 0)
+            for index, engine in enumerate(engines):
+                key = side + "-" + engine
+                self.step(key, "tile_pose_redocking", f"{name} · {ENGINES[engine]}",
+                          middle + index - (len(engines) - 1) / 2, 1, batch=50,
+                          workflow_parameters={"engine": engine})
+                self.inputs(key, side, "compounds")
+                self.wire(key, output, outlet="pose_evidence")
+        self.step(output, "ligand_pose_collection", name, middle, 1 if saved else 2,
+                  criterion=criterion, panel_slot=slot)
+        self.wire(output, "consensus", "alpha" if slot == 1 else "beta")
+        self.group(f"{name} · {criterion}", 0)
+
+
+def target_panel(targets=None, *, start=COMPOUNDS):
+    """Names are display labels. No receptor, residue or library identity is baked in."""
+    if targets is None:
+        targets = [(f"Target {i}", list(ENGINES)[:2], panel.REPORT) for i in range(1, 4)]
+    if start not in PANEL_STARTS or not 2 <= len(targets) <= 10:
+        raise ValueError("Choose a starting point and 2–10 targets.")
+    names = {name.strip().casefold() for name, _, _ in targets}
+    if "" in names or len(names) != len(targets):
+        raise ValueError("Give each target a distinct name.")
+    saved = start == stages.EVIDENCE
+    widths = [1 if saved else max(2, len(engines)) for _, engines, _ in targets]
+    center = (sum(widths) + .25 * (len(widths) - 1) - 1) / 2
+    draft = _Screen()
+    draft.graph["name"] = f"Compare {len(targets)} targets"
+    if not saved:
+        draft.panel_input(start, center)
+    column = 0
+    for slot, ((name, engines, criterion), width) in enumerate(zip(targets, widths, strict=True), 1):
+        if criterion not in panel.CRITERIA:
+            raise ValueError("Choose a supported target criterion.")
+        if not saved:
+            if not engines or set(engines) - ENGINES.keys() or len(set(engines)) != len(engines):
+                raise ValueError(f"Choose one or more distinct engines for {name}.")
+            if criterion == panel.AGREEMENT and len(engines) < 2:
+                raise ValueError(f"Choose at least two engines for agreement on {name}.")
+        draft.panel_target(slot, name.strip(), engines, criterion, column, width, saved)
+        column += width + .25
+    draft.y += (2 if saved else 3) * 280 + 90
+    draft.step("consensus", "ligand_pose_consensus", "Compare targets by compound", center, 0,
+               comparison_mode=panel.PANEL)
+    draft.step("shortlist", "filter", "Check target criteria", center, 1, metric="panel_pass", operator=">=", threshold=1)
+    draft.wire("consensus", "shortlist")
+    draft.outputs("shortlist", "Shortlist for review", center, 2)
+    draft.group("Review before starting MD", 3)
+    return draft.graph
 
 
 def library_screen():

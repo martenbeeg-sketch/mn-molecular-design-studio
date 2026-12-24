@@ -1977,13 +1977,24 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         progressed = True
                         continue
                     if kind == "ligand_pose_consensus":
-                        by_port = {edge["targetHandle"]: item for edge, item in zip(input_edges, upstream, strict=True)}
-                        if set(by_port) != {"alpha", "beta"}:
+                        from mn_molecular_design_studio import screening_panel
+
+                        inputs = list(zip(input_edges, upstream, strict=True))
+                        if {e["targetHandle"] for e, _ in inputs} != {"alpha", "beta"}:
                             raise ValueError("Both receptor collections are required for comparison.")
-                        rows = list(connected_ligand_screen.compare_poses(
-                            _absolute_candidates(by_port["alpha"]), _absolute_candidates(by_port["beta"]), params))
+                        inputs.sort(key=lambda pair: pair[0]["targetHandle"] != "alpha")
+                        if params["comparison_mode"] == screening_panel.PANEL:
+                            collections = [(nodes[edge["source"]]["data"], _absolute_candidates(item))
+                                           for edge, item in inputs]
+                            rows = list(screening_panel.compare_panel(collections, params))
+                        else:
+                            if len(inputs) != 2:
+                                raise ValueError("Choose Target panel to compare more than two receptors.")
+                            rows = list(connected_ligand_screen.compare_poses(
+                                _absolute_candidates(inputs[0][1]), _absolute_candidates(inputs[1][1]), params))
                         output = _local_source(parent, node_id, rows)
-                        complete(node_id, output, fingerprint(kind, params, [o["fingerprint"] for o in upstream]))
+                        identity = {**params, "targets": [(e["source"], nodes[e["source"]]["data"]["label"]) for e, _ in inputs]}
+                        complete(node_id, output, fingerprint(kind, identity, [item["fingerprint"] for _, item in inputs]))
                         progressed = True
                         continue
                     if skip_analysis:

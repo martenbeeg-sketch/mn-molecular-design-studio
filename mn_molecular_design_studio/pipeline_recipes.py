@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 
-from . import screening_recipes
+from . import screening_recipes, screening_stages
 
 
 @dataclass(frozen=True)
@@ -162,6 +162,17 @@ RECIPES = {
         "Compare Uni-Dock Pro Hybrid, RosettaLigand, AlphaFold 3 and Mol-1 on the same receptor, "
         "reference ligand and compounds. Set the numbering and Pharmit query for each engine.",
         partial(screening_recipes.redocking, paired=False),
+    ),
+    "target_panel": Recipe(
+        "Compare multiple targets",
+        "Compare three targets with two engines each. Start with the same compounds and review pose evidence "
+        "for each receptor. Edit the criteria on each pose collection.",
+        screening_recipes.target_panel,
+    ),
+    "saved_target_panel": Recipe(
+        "Compare saved engine poses",
+        "Choose existing pose collections for three targets. Compare by compound without rerunning the engines.",
+        partial(screening_recipes.target_panel, start=screening_stages.EVIDENCE),
     ),
     "paired_pose_shortlist": Recipe(
         "Compare two receptors for MD",

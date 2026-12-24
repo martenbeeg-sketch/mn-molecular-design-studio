@@ -30,7 +30,7 @@ SCREENING_STAGES = (
     ("Filter interactions", ("filter_pose_measurements",)),
     ("Screen additional targets", ("screen_additional_target", "hybrid_counter_screen")),
     ("Redock selected compounds", ("four_engine_redocking", "compare_docking", "compare_docking_cofolding")),
-    ("Compare target and engine results", ("paired_pose_shortlist",)),
+    ("Compare target and engine results", ("target_panel", "saved_target_panel", "paired_pose_shortlist")),
     ("Choose a shortlist", ("rank_screening_hits", "docked_pose_shortlist")),
     ("Prepare complexes for MD", ("prepare_md_complex",)),
     ("Run simulations", ("md_simulation", "gromacs_simulation")),
@@ -52,6 +52,54 @@ def _stage_cards(entries, cards, base):
             return cards
         right.caption("Choose a template below. Review its output in My Results before moving to the next stage.")
         return stages[choice]
+
+
+def _configure_panel(cards, base, preset):
+    from . import screening_panel as panel, screening_recipes as recipes, screening_stages as stages
+    from .pipeline_templates import Template, available
+
+    offered = {item.key for item in cards if item.origin == "Studio"}
+    starts = [start for start in recipes.PANEL_STARTS
+              if ("saved_target_panel" if start == stages.EVIDENCE else "target_panel") in offered
+              and (preset is None or available(recipes.target_panel(start=start), preset))]
+    if not starts:
+        return
+    at_comparison = str(st.session_state.get(base + "-stage", "")).startswith("9 ·")
+    with st.expander("Configure target comparison", expanded=at_comparison):
+        source, count = st.columns([2, 1])
+        start = source.selectbox("Start from", starts, key=base + "-panel-source")
+        number = count.number_input("Targets", min_value=2, max_value=10, value=3, key=base + "-panel-count")
+        saved = start == stages.EVIDENCE
+        st.caption({
+            recipes.COMPOUNDS: "One compound set feeds every target. Choose each receptor and reference ligand in setup.",
+            stages.EVIDENCE: "Choose one saved pose collection per target in setup. No new docking or cofolding jobs.",
+            stages.MEASUREMENTS: "Filter saved measurements, then run the chosen engines on the selected compounds.",
+            stages.SCORES: "Set a score cutoff, assess the hits and filter them before comparing targets.",
+            recipes.LIBRARY: "Prepare and screen the library with Uni-Dock Pro Hybrid, then assess and filter the hits.",
+        }[start])
+        targets = []
+        for i in range(1, number + 1):
+            key = f"{base}-panel-{i}"
+            columns = st.columns([1, 1.4] if saved else [1, 1.55, 1.3])
+            name = columns[0].text_input("Reference target" if i == 1 else f"Target {i}",
+                                         f"Target {i}", max_chars=40, key=key + "-name").strip()
+            engines = [] if saved else columns[1].multiselect(
+                f"Engines · {i}", list(recipes.ENGINES), default=list(recipes.ENGINES)[:2],
+                format_func=recipes.ENGINES.get, key=key + "-engines")
+            criterion = columns[-1].selectbox(f"Criterion · {i}", panel.CRITERIA, key=key + "-criterion")
+            targets.append((name, engines, criterion))
+        st.caption("Report poses needs a usable pose. Agreement compares engines within one target. "
+                   "Missing evidence goes to review. The first target supplies the representative structure.")
+        if any(c in panel.CONTACTS for _, _, c in targets):
+            st.caption("Use the same site across engines for each target. Require accepts one observed contact. "
+                       "Avoid needs a measured absence from every engine.")
+        try:
+            graph = recipes.target_panel(targets, start=start)
+        except ValueError as exc:
+            st.warning(str(exc))
+            return
+        if available(graph, preset) and st.button("Use comparison", type="primary", key=base + "-panel-use"):
+            return Template("saved_target_panel" if saved else "target_panel", graph["name"], "", graph, "Studio")
 
 
 def diagram(graph):
@@ -192,6 +240,8 @@ def gallery(prefix, owner_id, project_id, preset, *, user=None, can_edit_templat
         cards = cards[:len(_FEATURED)]
     if topic == "Small molecules" and not query:
         cards = _stage_cards(entries, cards, base)
+        if comparison := _configure_panel(cards, base, preset):
+            return "use", comparison
     if errors:
         st.warning(f"Could not open {len(errors)} saved {'template' if len(errors) == 1 else 'templates'}. "
                    "Check the saved steps and connections.")

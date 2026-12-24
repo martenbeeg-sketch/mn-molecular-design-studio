@@ -206,7 +206,7 @@ def test_student_can_preview_and_fork_recipes_without_publishing(api_data):
     assert client.post(base + "/save", json={"graph": draft, "name": "Student"}, headers=reader).status_code == 403
 
 
-@pytest.mark.parametrize("key", ["library_to_md_shortlist", "paired_pose_shortlist", "hybrid_counter_screen"])
+@pytest.mark.parametrize("key", ["library_to_md_shortlist", "paired_pose_shortlist", "hybrid_counter_screen", "target_panel"])
 def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monkeypatch):
     """Run the actual scheduler graph and filters with synthetic worker responses."""
     from rdkit import Chem
@@ -217,6 +217,10 @@ def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monke
     from mn_molecular_design_studio.ligand_compounds import load_compound_set
 
     graph = prepared(key)
+    if key == "target_panel":
+        by_id = {node["id"]: node["data"]["params"] for node in graph["nodes"]}
+        by_id["receptor-1-poses"]["criterion"] = "Engine agreement"
+        by_id["receptor-3-poses"]["criterion"] = "Avoid H-bond"
     ligand = Chem.AddHs(Chem.MolFromSmiles("CCO"))
     assert AllChem.EmbedMolecule(ligand, randomSeed=42) == 0
     sdf = tmp_path / "example.sdf"
@@ -291,7 +295,7 @@ def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monke
             assert {row["compound_id"] for row in load_compound_set(Path(path))["compounds"]} == {"yes", "no", "unknown"}
         if node["data"]["kind"] == "tile_pose_redocking":
             assert workflow["export_pose_geometry"]
-        rows = list(poses(workflow.get("engine", "screen"), node["id"].startswith("counter")))
+        rows = list(poses(workflow.get("engine", "screen"), node["id"].startswith(("counter", "receptor-3-"))))
         return runner._local_source(parent, node["id"], rows), "completed"
 
     monkeypatch.setattr(candidate_execution, "tick", simulate)
@@ -329,7 +333,9 @@ def test_hybrid_templates_are_discoverable_and_start_without_project_choices(pre
                 assert data["params"]["connected_score_threshold"] is None
                 assert not data["params"]["target_contacts"] and not data["params"]["docking_sources"]
             if data["kind"] == "tile_pose_redocking":
-                assert set(data["params"]["workflow_parameters"]) == {"engine"}
+                settings = data["params"]["workflow_parameters"]
+                assert settings.get("export_pose_geometry", False) == (key == "four_engine_redocking")
+                assert settings.keys() - {"export_pose_geometry"} == {"engine"}
     assert cards["library_to_md_shortlist"].matches("hybrid md")
     assert cards["hybrid_counter_screen"].matches("counter-screen")
     assert not graphs.screening_graph_issues(cards["library_to_md_shortlist"].graph)

@@ -12,6 +12,7 @@ from mn_molecular_design_studio.cache_provenance import file_digest
 def required_contact_inputs(graph):
     """Find settings needed by downstream filters, even after renaming or rewiring."""
     from .candidate_selection import selection_policy
+    from .screening_panel import CONTACTS, PANEL
 
     nodes = {node["id"]: node for node in graph["nodes"]}
     incoming_edges = defaultdict(list)
@@ -30,6 +31,11 @@ def required_contact_inputs(graph):
     required = set()
     for key, node in nodes.items():
         data = node["data"]
+        if (data["kind"] == "ligand_pose_consensus" and data.get("enabled", True)
+                and data["params"].get("comparison_mode") == PANEL):
+            for collection in parents(key, "ligand_pose_collection"):
+                if nodes[collection]["data"]["params"]["criterion"] in CONTACTS:
+                    required.update(parents(collection, "tile_pose_redocking"))
         if data["kind"] != "filter" or not data.get("enabled", True):
             continue
         try:
@@ -177,11 +183,42 @@ def _rdkit_pose(receipt):
     return mol
 
 
-def compare_poses(alpha_rows, beta_rows, params):
-    """Build one row per compound and preserve unresolved compounds for review."""
+def _pose_agreement(rows, params):
     from rdkit import Chem
     from rdkit.Chem import rdMolAlign
 
+    models = []
+    for row in rows:
+        metadata = row["raw_metadata"]
+        if not metadata.get("pose_geometry") or not metadata.get("pose_reference_sha256"):
+            continue
+        try:
+            models.append((row, _rdkit_pose(metadata["pose_geometry"])))
+        except (ValueError, KeyError, TypeError):
+            continue
+    matches = defaultdict(set)
+    closest = None
+    for (left, ligand_left), (right, ligand_right) in combinations(models, 2):
+        first, second = [r["metrics"].get("pose_engine") for r in (left, right)]
+        if not first or not second or first == second:
+            continue
+        if left["raw_metadata"]["pose_reference_sha256"] != right["raw_metadata"]["pose_reference_sha256"]:
+            continue
+        if Chem.MolToSmiles(ligand_left) != Chem.MolToSmiles(ligand_right):
+            continue
+        try:
+            rmsd = float(rdMolAlign.CalcRMS(ligand_left, ligand_right, maxMatches=10000))
+        except RuntimeError:
+            continue
+        closest = rmsd if closest is None else min(closest, rmsd)
+        if rmsd <= params["rmsd_cutoff"]:
+            matches[left["candidate_id"]].update((first, second))
+            matches[right["candidate_id"]].update((first, second))
+    return models, closest, matches
+
+
+def compare_poses(alpha_rows, beta_rows, params):
+    """Build one row per compound and preserve unresolved compounds for review."""
     by_isoform = []
     for rows in (alpha_rows, beta_rows):
         groups = defaultdict(list)
@@ -197,33 +234,7 @@ def compare_poses(alpha_rows, beta_rows, params):
         evidence = {}
         votes = {}
         for label, rows in (("primary", alpha), ("counter", beta)):
-            models = []
-            for row in rows:
-                metadata, metrics = row["raw_metadata"], row["metrics"]
-                if not metadata.get("pose_geometry") or not metadata.get("pose_reference_sha256"):
-                    continue
-                try:
-                    models.append((row, _rdkit_pose(metadata["pose_geometry"])))
-                except (ValueError, KeyError, TypeError):
-                    continue
-            matches = defaultdict(set)
-            closest = None
-            for (left, ligand_left), (right, ligand_right) in combinations(models, 2):
-                first, second = [r["metrics"].get("pose_engine") for r in (left, right)]
-                if not first or not second or first == second:
-                    continue
-                if left["raw_metadata"]["pose_reference_sha256"] != right["raw_metadata"]["pose_reference_sha256"]:
-                    continue
-                if Chem.MolToSmiles(ligand_left) != Chem.MolToSmiles(ligand_right):
-                    continue
-                try:
-                    rmsd = float(rdMolAlign.CalcRMS(ligand_left, ligand_right, maxMatches=10000))
-                except RuntimeError:
-                    continue
-                closest = rmsd if closest is None else min(closest, rmsd)
-                if rmsd <= params["rmsd_cutoff"]:
-                    matches[left["candidate_id"]].update((first, second))
-                    matches[right["candidate_id"]].update((first, second))
+            models, closest, matches = _pose_agreement(rows, params)
             evidence[label] = models, closest
             votes[label] = matches
         a_models, a_rmsd = evidence["primary"]

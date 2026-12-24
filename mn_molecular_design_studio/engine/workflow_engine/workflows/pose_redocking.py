@@ -246,6 +246,7 @@ def run_pose_redocking(
             "raw_metadata": {"compound_id": key, "compound_name": compound["compound_name"], "ligand_smiles": compound["smiles"]},
             "metrics": {"shortlist_status": "unresolved", "pose_error": failures.get(key) or "No usable pose was produced."}}
         row["source_tool"] = TOOL
+        row["raw_metadata"]["ligand_smiles"] = compound["smiles"]
         row["metrics"].update(prediction_metrics.get(key, {}), pose_engine=engine)
         output.append(row)
     write_candidates(run, TOOL, output)

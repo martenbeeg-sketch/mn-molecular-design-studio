@@ -18,7 +18,7 @@ from mn_molecular_design_studio.binder_pipeline import (
 )
 from mn_molecular_design_studio.runtime import app_home
 from mn_molecular_design_studio.pipeline_recipes import RECIPES
-from mn_molecular_design_studio import screening_stages
+from mn_molecular_design_studio import screening_panel, screening_stages
 from mn_molecular_design_studio.pipeline_template_sync import Gallery
 from mn_molecular_design_studio.rfd4_proteina_input import (
     CUDA_FOLDING_LABEL, CUDA_FOLDING_WORKFLOW, CUDA_LABEL, CUDA_TASKS_EXCLUDED, CUDA_WORKFLOW,
@@ -2985,6 +2985,8 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
             raise ValueError(f"{node['data']['label']} has no collection-sharding adapter; use native execution.")
         if node["data"].get("enabled") is False:
             return
+        if kind == "ligand_pose_consensus" and not allow_incomplete:
+            screening_panel.validate_inputs(nodes, incoming_edges, node_id)
         if execution.get("workstation_batches"):
             from mn_molecular_design_studio.workflow_modes import capability
 
@@ -3056,7 +3058,7 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
         if kind in tile_workflows.TILES:
             linked = {edge.get("targetHandle", "in"): edge["source"] for edge in incoming_edges[node_id]}
             if node_id in contact_inputs and not node["data"]["params"]["workflow_parameters"].get("contact_residue"):
-                raise PipelineInputError(node_id, "Set the H-bond contact residue in author numbering (chain:number:name).")
+                raise PipelineInputError(node_id, "Set the contact residue in author numbering (chain:number:name).")
             amber_preparation = None
             if kind in OPENMM_MD_NODES and "amber_system" in linked:
                 amber_preparation = nodes[linked["amber_system"]]["data"]["params"]["workflow_parameters"]
@@ -4002,19 +4004,27 @@ NODE_CATALOG["compound_set_export"]["outputs"][0]["label"] = "Compound set"
 NODE_CATALOG["ligand_pose_collection"] = _spec(
     "ligand_pose_collection", "Collect ligand-pose evidence", "Collection",
     "Collect ligand poses from multiple engines in the same receptor frame. Preserve each engine's evidence.",
-    accepts=["ligand_pose_evidence"], output="ligand_pose_evidence", formats=(), fields=[])
+    accepts=["ligand_pose_evidence"], output="ligand_pose_evidence", formats=(), fields=[
+       field("criterion", "Target panel criterion", screening_panel.REPORT, kind="select",
+             options=screening_panel.CRITERIA, section="basic",
+             help="Used in Target panel mode. Require accepts a contact from any engine. Avoid requires a measured absence across all engines."),
+       field("panel_slot", "Target number in panel results", 1, minimum=1, maximum=100,
+             help="Use a different number for each target. This identifies its measurements in filters and exports.")])
 NODE_CATALOG["ligand_pose_collection"]["inputs"][0].update(label="Ligand-pose evidence", multiple=True)
 NODE_CATALOG["ligand_pose_collection"]["outputs"][0]["label"] = "Ligand-pose collection"
 
 NODE_CATALOG["ligand_pose_consensus"] = _spec(
     "ligand_pose_consensus", "Compare ligand poses across engines", "Analysis",
-    "Compare symmetry-aware heavy-atom RMSD for the same ligand in one receptor frame. Report separate alpha and beta evidence.",
+    "Compare engines within each receptor frame and join the results by compound ID.",
     output="candidates", formats=(), fields=[
+       field("comparison_mode", "Compare", screening_panel.PAIR, kind="select", section="basic",
+             options=[screening_panel.PAIR, screening_panel.PANEL],
+             help="Target panel applies the criterion set on each pose collection."),
        field("rmsd_cutoff", "Pose agreement RMSD (Å)", 2., minimum=.01, maximum=20., section="basic"),
-       field("minimum_agreeing_engines", "Minimum agreeing engines on the primary receptor", 2, minimum=2, maximum=10, section="basic")])
+       field("minimum_agreeing_engines", "Minimum agreeing engines", 2, minimum=2, maximum=10, section="basic")])
 NODE_CATALOG["ligand_pose_consensus"]["inputs"] = [
-    {"id": "alpha", "label": "Primary receptor poses", "accepts": ["ligand_pose_evidence"]},
-    {"id": "beta", "label": "Counter-target poses", "accepts": ["ligand_pose_evidence"]}]
+    {"id": "alpha", "label": "Reference receptor poses", "accepts": ["ligand_pose_evidence"]},
+    {"id": "beta", "label": "Additional receptor poses", "accepts": ["ligand_pose_evidence"], "multiple": True}]
 
 NODE_CATALOG["compound_set_input"] = _spec(
     "compound_set_input", "Compound set", "Input", "Use one saved compound selection across docking and cofolding branches.",
@@ -4260,6 +4270,12 @@ def filter_metric_options(graph: dict, node_id: str, observed_candidates=()) -> 
             continue
         seen.add(current)
         ancestors.append(current)
+        upstream = nodes.get(current, {}).get("data", {})
+        if (upstream.get("kind") == "ligand_pose_consensus"
+                and upstream.get("params", {}).get("comparison_mode") == screening_panel.PANEL):
+            # Raw engine measurements are nested in the evidence. Only panel
+            # measurements are directly available on the joined compound row.
+            continue
         pending.extend(incoming.get(current, []))
 
     options: dict[tuple[str, str], dict] = {}
@@ -4269,7 +4285,12 @@ def filter_metric_options(graph: dict, node_id: str, observed_candidates=()) -> 
         if kind not in NODE_CATALOG:
             continue
         spec = NODE_CATALOG[kind]
-        for metric in _declared_output_metrics(kind, spec):
+        declared = _declared_output_metrics(kind, spec)
+        if kind == "ligand_pose_consensus" and node["data"]["params"].get("comparison_mode") == screening_panel.PANEL:
+            declared = screening_panel.metrics_for(
+                nodes[key]["data"] for key in incoming.get(ancestor, [])
+                if key in nodes and nodes[key]["data"]["kind"] == "ligand_pose_collection")
+        for metric in declared:
             field_name = str(metric.get("field") or metric.get("key") or "").strip()
             if not field_name:
                 continue
