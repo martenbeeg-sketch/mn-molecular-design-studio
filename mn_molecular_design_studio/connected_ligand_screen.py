@@ -9,6 +9,49 @@ from pathlib import Path
 from mn_molecular_design_studio.cache_provenance import file_digest
 
 
+def required_contact_inputs(graph):
+    """Find settings needed by downstream filters, even after renaming or rewiring."""
+    from .candidate_selection import selection_policy
+
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    incoming_edges = defaultdict(list)
+    for edge in graph["edges"]:
+        if edge["source"] in nodes:
+            incoming_edges[edge["target"]].append(edge)
+
+    def parents(key, kind, port=None):
+        for edge in incoming_edges[key]:
+            if port and edge.get("targetHandle") != port:
+                continue
+            source = edge["source"]
+            if nodes[source]["data"]["kind"] == kind and nodes[source]["data"].get("enabled", True):
+                yield source
+
+    required = set()
+    for key, node in nodes.items():
+        data = node["data"]
+        if data["kind"] != "filter" or not data.get("enabled", True):
+            continue
+        try:
+            policy = selection_policy(data["params"])
+        except ValueError:
+            continue  # The filter editor reports invalid rules separately.
+        fields = set(policy["required_metrics"])
+        if policy["rule_logic"] == "all" or len(policy["rules"]) == 1:
+            fields.update(rule["field"] for rule in policy["rules"])
+        if "shortlist_target_direct_hbond_residues" in fields:
+            for assessment in parents(key, "docked_pose_assess"):
+                required.update(parents(assessment, "docked_pose_source"))
+        if "target_hydrogen_bond_regions" in fields:
+            required.update(parents(key, "tile_hybrid_pose_assessment"))
+        for comparison in parents(key, "ligand_pose_consensus"):
+            for metric, port in (("primary_side_chain_hbond", "alpha"), ("counter_any_residue_hbond", "beta")):
+                if metric in fields:
+                    for collection in parents(comparison, "ligand_pose_collection", port):
+                        required.update(parents(collection, "tile_pose_redocking"))
+    return required
+
+
 def screen_execution_plan(plan):
     """Schedule an authored screening loop once, with its normal external dependencies."""
     from mn_molecular_design_studio.pipeline_graph import SCREENING_STAGES
@@ -147,10 +190,10 @@ def compare_poses(alpha_rows, beta_rows, params):
             if compound:
                 groups[compound].append(row)
         by_isoform.append(groups)
-    primary, counter = by_isoform
-    for compound in sorted(primary.keys() | counter.keys()):
-        alpha = primary.get(compound, [])
-        beta = counter.get(compound, [])
+    primary_rows, counter_rows = by_isoform
+    for compound in sorted(primary_rows.keys() | counter_rows.keys()):
+        alpha = primary_rows.get(compound, [])
+        beta = counter_rows.get(compound, [])
         evidence = {}
         votes = {}
         for label, rows in (("primary", alpha), ("counter", beta)):
@@ -213,7 +256,7 @@ def compare_poses(alpha_rows, beta_rows, params):
                                   ("posebusters_passed_all", "primary_posebusters_pass")):
                 if isinstance(selected["metrics"].get(source), bool):
                     metrics[field] = int(selected["metrics"][source])
-        beta_measured = [r for r in beta if "target_residue_hydrogen_bond" in r["metrics"]]
+        beta_measured = [r for r in beta if isinstance(r["metrics"].get("target_residue_hydrogen_bond"), bool)]
         if beta and len(beta_measured) == len(beta) and len({r["metrics"].get("pose_engine") for r in beta}) >= params["minimum_agreeing_engines"]:
             metrics["counter_any_residue_hbond"] = int(any(r["metrics"]["target_residue_hydrogen_bond"] for r in beta_measured))
         counter = max(b_models, key=lambda rm: (

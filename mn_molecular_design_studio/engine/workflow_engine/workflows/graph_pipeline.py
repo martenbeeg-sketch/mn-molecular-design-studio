@@ -1947,9 +1947,17 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                     if kind == "compound_set_export":
                         path = parent / "artifacts" / "pipeline_inputs" / node_id / "selected-compounds.json"
                         path.parent.mkdir(parents=True, exist_ok=True)
-                        artifact = connected_ligand_screen.export_compounds(path, _absolute_candidates(source),
+                        poses = _absolute_candidates(source)
+                        artifact = connected_ligand_screen.export_compounds(path, poses,
                             owner_id=owner_id, project_id=project_id)
-                        complete(node_id, {"tile_artifact": artifact}, fingerprint(kind, artifact, []))
+                        output = {"tile_artifact": artifact}
+                        if any(nodes[dest]["data"]["kind"] == "results" for dest in plan["outgoing"][node_id]):
+                            # Match the first passing pose per compound used in the exported set.
+                            selected = {}
+                            for pose in poses:
+                                selected.setdefault(str(pose["raw_metadata"]["compound_id"]), pose)
+                            output.update(_local_source(parent, node_id, list(selected.values()), source.get("target")))
+                        complete(node_id, output, fingerprint(kind, artifact, []))
                         progressed = True
                         continue
                     if kind == "ligand_pose_collection":
@@ -2590,7 +2598,11 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                             analysis_runs.extend(output.get("analysis_runs") or [])
                             if output.get("analysis_run"):
                                 analysis_runs.append(output["analysis_run"])
-                            review_source = {**output, "candidates_jsonl": output["review_candidates_jsonl"]} if kind == "results" and output.get("review_candidates_jsonl") else output
+                            review_source = output
+                            if kind == "results" and output.get("review_candidates_jsonl"):
+                                # Existing Results steps keep the full review table by default.
+                                if not (params.get("selected_filter_rows_only") and nodes[source_id]["data"]["kind"] == "filter"):
+                                    review_source = {**output, "candidates_jsonl": output["review_candidates_jsonl"]}
                             source_rows = _absolute_candidates(review_source) if review_source.get("candidates_jsonl") else []
                             if benchmark_results:
                                 input_kind = nodes[source_id]["data"]["kind"]

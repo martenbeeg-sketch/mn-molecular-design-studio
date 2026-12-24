@@ -1088,6 +1088,10 @@ def test_adapters_disable_hidden_downstream_pipelines_and_bind_existing_signatur
             if spec["workflow"] == "analysis.binderscope":
                 p["workflow_parameters"].update(native_run_dirs=[str(source_run)],
                                                 target_pdb=source["target"]["target_pdb"])
+            elif kind in {"tile_pose_redocking", "tile_hybrid_pose_assessment"}:
+                p["workflow_parameters"].update(center_x=1., center_y=2., center_z=3.)
+                if kind == "tile_pose_redocking":
+                    p["workflow_parameters"]["engine"] = "unidock_pro"
             elif spec["workflow"] in {"design.bindcraft", "design.freebindcraft"}:
                 p["workflow_parameters"]["target_pdb"] = source["target"]["target_pdb"]
             elif spec["workflow"] in {"structure.tmol", "simulation.bioemu2", "simulation.bioemu2_cuda"}:

@@ -365,6 +365,52 @@ draft qualifies, the picker explains which connection is missing.
 See [Visual pipelines](visual-pipelines.md) for connections, keyboard shortcuts,
 autosave recovery and versions.
 
+### Start or resume a small-molecule screen
+
+Open **Pipelines → Templates → Small molecules**. Search for **Hybrid** and
+select **Use template**. Choose the starting point that matches your data.
+
+| What you have | Template | What you get |
+|---|---|---|
+| Compound files | **Prepare and screen a library** | Fingerprints, centroids and a Uni-Dock Pro Hybrid screen |
+| A registered library and centroids | **Large-library screen** | A screen without repeating preparation |
+| Saved docking runs | **Counter-screen saved docking hits** | Compounds that pass primary contact and geometry checks and lack a measured counter-site H-bond |
+| Selected compounds and one receptor | **Redock with four engines** | Uni-Dock Pro Hybrid, RosettaLigand, AlphaFold 3 and Mol-1 results side by side |
+| Selected compounds and two receptors | **Compare two receptors for MD** | Separate lists of shortlisted, rejected and unresolved compounds |
+| Compound files and a defined two-receptor study | **Library to MD shortlist** | All stages connected, ending at the same three lists |
+
+If you still need to decide on a score cutoff, start with **Prepare and
+screen a library**. Inspect the score distribution in **My Results** before
+using **Counter-screen saved docking hits**. To assess saved poses without a
+second receptor, use **Docked poses to MD shortlist**.
+
+For **Library to MD shortlist**, check each stage before submitting.
+
+1. Select the compound files, library name and output folders. Set the
+   screening receptor, reference ligand, docking box and available computers.
+   The initial sample and retained-pose budget are separate. The starter
+   keeps up to 1,000 winning poses, one per unique compound. Increase this
+   before launching if you need a larger pool for contact checks. The screen
+   uses batches of 10,000 and stops on convergence or after ten rounds.
+2. Open **Set score cutoff and primary contacts**. Enter the cutoff and add a
+   site under **Interaction tools and contact rules**. The first filter asks
+   for a direct H-bond at a chosen site and zero failed PoseBusters checks.
+   Review the filter if your study uses a different interaction.
+3. Configure the counter-receptor, its reference ligand, residue map and site.
+   The counter-screen keeps measured zero H-bonds at that site. Missing
+   measurements cannot pass. Both assessment stages use batches of 500.
+4. Choose the matching primary receptor and ligand for redocking. The
+   counter-receptor and ligand are already connected. Set the docking box,
+   residue numbering file, Pharmit query and contact for each engine in
+   the corresponding receptor frame. Review the AlphaFold 3 terms in its
+   steps. Redocking starts at 50 compounds per batch. Adjust individual
+   steps under **Pipeline settings**.
+5. Review the final filter. The default asks for two engines to agree within
+   2 Å on the primary pose, a primary side-chain H-bond, passing geometry and
+   no measured counter-site H-bond. Inspect **Review missing evidence**
+   separately. The shortlist is for review before MD. These new templates
+   neither launch simulations nor publish results to Data Browser automatically.
+
 ## Route recorded outcomes to reports
 
 1. Open a pipeline in a project. Choose **Decisions** in the editor toolbar.

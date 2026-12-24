@@ -166,7 +166,8 @@ def _input_action(data, default="Configure input"):
         "sequence_set_input": "Choose sequences", "compound_set_input": "Choose compounds",
         "md_source": "Choose MD results", "run_source": "Choose results",
         "molecule_source": "Choose proteins", "ligand_sdf_input": "Choose ligand",
-        "docked_pose_source": "Choose results", "active_target": "Choose receptor",
+        "docked_pose_source": "Set pose filters", "active_target": "Choose receptor",
+        "tile_prepare_library": "Choose library files", "tile_library_centroids": "Set up centroids",
     }.get(kind, default)
 
 
@@ -264,7 +265,7 @@ def _setup_inputs(prefix, graph, review, rows, open_editor):
             row = by_id.get(key)
             step = review.steps.get(key, {})
             selected = row.selection if row else None
-            detail = screen.get(key) or " ".join(step.get("issues", []))
+            detail = " ".join(step.get("issues", [])) or screen.get(key)
             consumers = consumer_kinds(graph, key)
             if data["kind"] == "sequence_set_input" and not data["params"]["sequences"].strip():
                 detail = "Select one or more protein sequences from Datasets."
@@ -301,7 +302,7 @@ def _setup_inputs(prefix, graph, review, rows, open_editor):
                 title, value, action = st.columns([1.2, 2.7, 1.3], vertical_alignment="center")
                 title.text(labels[key])
                 value.text(" ".join(step["issues"]))
-                label = "Edit docking" if nodes[key]["kind"].startswith("tile_docking_") else "Edit step"
+                label = _input_action(nodes[key], "Edit docking" if nodes[key]["kind"].startswith("tile_docking_") else "Edit step")
                 action.button(label, key=prefix + "-setup-fix-" + key, width="stretch",
                               on_click=open_editor, args=(prefix, key))
         for issue in review.issues:

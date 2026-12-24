@@ -1,0 +1,173 @@
+"""Composable small-molecule gallery stages, with no saved project inputs."""
+from __future__ import annotations
+
+
+# Each stage uses the same keys whether it starts a draft or follows another
+# stage. Assemble the whole graph before validation (including the feedback wire).
+class _Screen:
+    def __init__(self):
+        from .pipeline_blocks import blank_program
+
+        self.graph = blank_program()
+        self.graph["layout_groups"] = []
+        self.y = 70
+        self.group_start = 0
+
+    def step(self, key, kind, label, column, row, *, batch=None, **params):
+        if kind == "results":
+            params["publish_screening"] = False
+        data = {"kind": kind, "label": label, "params": params}
+        if batch:
+            data["execution"] = {"mode": "sharded", "placement": "auto", "batch_size": batch}
+        self.graph["nodes"].append({"id": key, "type": "studio", "data": data,
+                                    "position": {"x": 80 + 360 * column, "y": self.y + 280 * row}})
+
+    def wire(self, source, target, inlet="in", outlet="out"):
+        edges = self.graph["edges"]
+        edges.append({"id": f"wire-{len(edges)}", "source": source, "sourceHandle": outlet,
+                      "target": target, "targetHandle": inlet})
+
+    def group(self, name, rows):
+        members = [n["id"] for n in self.graph["nodes"][self.group_start:]]
+        self.graph["layout_groups"].append({"id": "group-" + members[0], "name": name,
+                                            "members": members, "collapsed": False})
+        self.group_start += len(members)
+        if rows:
+            self.y += 280 * rows + 90
+
+    def library_screen(self):
+        from .pipeline_graph import new_graph
+
+        self.step("prepare", "tile_prepare_library", "Prepare library and fingerprints", 3.5, 0)
+        self.step("centroids", "tile_library_centroids", "Create centroids", 2.5, 1)
+        self.wire("prepare", "centroids", "features")
+        self.group("Prepare the library", 2)
+
+        # Reuse the controller's actual stages and loop, without the standalone
+        # template marker which would lock editing of the outer connections.
+        loop = new_graph("unidock_active_learning")
+        ids = {}
+        for node in loop["nodes"]:
+            kind = node["data"]["kind"]
+            ids[kind] = node["id"]
+            node["position"]["x"] += 900
+            node["position"]["y"] += self.y
+            if kind == "active_docking":
+                node["data"]["label"] = "Uni-Dock Pro Hybrid"
+                node["data"]["params"].update(engine="UniDock Pro", docking_mode="hybrid", num_modes=1,
+                                              worker_batch_size=10_000)
+            if kind == "active_decision":
+                node["data"]["params"]["max_iterations"] = 10
+            self.graph["nodes"].append(node)
+        self.graph["edges"].extend(loop["edges"])
+        self.wire("prepare", ids["active_library"], "features")
+        self.wire("centroids", ids["active_seed"], "centroids")
+        self.group("Screen with Uni-Dock Pro Hybrid", 6)
+        return ids["active_results"]
+
+    def receptor(self, side, column, row):
+        self.step(side, "target", side.title() + " receptor", column, row)
+        self.step(side + "-ligand", "ligand_sdf_input", side.title() + " reference ligand", column + 1, row)
+
+    def inputs(self, key, side, compounds):
+        self.wire(side, key, "target")
+        self.wire(side + "-ligand", key, "reference_ligand")
+        self.wire(compounds, key, "compounds")
+
+    def selection(self, screen=None):
+        self.step("poses", "docked_pose_source", "Set score cutoff and primary contacts", 2.5, 0,
+                  pose_limit_per_run=0, connected_score_threshold=None, run_plip=False, run_pandamap=False)
+        if screen:
+            self.wire(screen, "poses", "screen")
+        self.step("assess", "docked_pose_assess", "Relax poses and check interactions", 2.5, 1,
+                  batch=500, run_plip=False, run_pandamap=False)
+        self.wire("poses", "assess")
+        self.step("hits", "filter", "Require H-bond and valid geometry", 2.5, 2,
+                  rules=[dict(field="shortlist_target_direct_hbond_residues", operator=">=", value=1),
+                         dict(field="posebusters_failed_test_count", operator="<=", value=0)])
+        self.wire("assess", "hits")
+        self.step("primary-set", "compound_set_export", "Collect primary hits", 2.5, 3)
+        self.wire("hits", "primary-set")
+        self.group("Select primary hits", 4)
+
+        self.receptor("counter", 4.5, 0)
+        self.step("counter-screen", "tile_hybrid_pose_assessment", "Hybrid counter-screen", 4, 1, batch=500)
+        self.inputs("counter-screen", "counter", "primary-set")
+        self.step("selective", "filter", "Require no counter-site H-bond", 4, 2,
+                  metric="target_hydrogen_bond_regions", operator="<=", threshold=0)
+        self.wire("counter-screen", "selective")
+        self.step("selected", "compound_set_export", "Collect selected compounds", 3.5, 3)
+        self.wire("selective", "selected")
+        self.group("Counter-screen the same hits", 4)
+
+    def redock(self, side, column, compounds, *, paired, reuse_receptor=False):
+        if not reuse_receptor:
+            self.receptor(side, column + 1, 0)
+        engines = (("unidock_pro", "Uni-Dock Pro Hybrid"), ("rosetta_ligand", "RosettaLigand"),
+                   ("alphafold3", "AlphaFold 3"), ("mol1", "Mol-1"))
+        output = side + "-poses"
+        for index, (engine, name) in enumerate(engines):
+            key = side + "-" + engine
+            self.step(key, "tile_pose_redocking", f"{name} · {side}", column + index, 1, batch=50,
+                      workflow_parameters={"engine": engine})
+            self.inputs(key, side, compounds)
+            self.wire(key, output, outlet="pose_evidence" if paired else "out")
+        if paired:
+            self.step(output, "ligand_pose_collection", side.title() + " pose evidence", column + 1.5, 2)
+        else:
+            self.step(output, "results", "Compare assessed poses", column + 1.5, 2)
+        self.group("Redock and cofold · " + side, 0)
+
+    def compare(self, *, paired=True, selected=False):
+        compounds = "selected" if selected else "compounds"
+        if not selected:
+            self.step(compounds, "compound_set_input", "Compounds to compare", 3.5 if paired else 1.5, 0)
+            self.group_start += 1
+            self.y += 280
+        self.redock("primary", 0, compounds, paired=paired)
+        if not paired:
+            return
+        self.redock("counter", 4.25, compounds, paired=True, reuse_receptor=selected)
+        self.y += 3 * 280 + 90
+        self.step("consensus", "ligand_pose_consensus", "Compare poses by compound", 3.5, 0)
+        self.wire("primary-poses", "consensus", "alpha")
+        self.wire("counter-poses", "consensus", "beta")
+        self.step("shortlist", "filter", "Check agreement, geometry and contacts", 3.5, 1,
+                  rules=[dict(field="primary_pose_consensus_pass", operator=">=", value=1),
+                         dict(field="primary_posebusters_pass", operator=">=", value=1),
+                         dict(field="primary_side_chain_hbond", operator=">=", value=1),
+                         dict(field="counter_any_residue_hbond", operator="<=", value=0)],
+                  ranking_metric="primary_consensus_engine_count", higher_is_better=True)
+        self.wire("consensus", "shortlist")
+        for column, (port, label) in enumerate((("out", "MD shortlist"), ("fail", "Rejected compounds"),
+                                                 ("unresolved", "Review missing evidence"))):
+            self.step(port, "results", label, 2.5 + column, 2, selected_filter_rows_only=port == "out")
+            self.wire("shortlist", port, outlet=port)
+        self.group("Review before starting MD", 3)
+
+
+def library_screen():
+    draft = _Screen()
+    draft.library_screen()
+    return draft.graph
+
+
+def counter_screen():
+    draft = _Screen()
+    draft.selection()
+    draft.step("output", "results", "Selected compound set", 3.5, 0)
+    draft.wire("selected", "output")
+    return draft.graph
+
+
+def redocking(*, paired):
+    draft = _Screen()
+    draft.compare(paired=paired)
+    return draft.graph
+
+
+def library_to_shortlist():
+    draft = _Screen()
+    draft.selection(draft.library_screen())
+    draft.compare(selected=True)
+    return draft.graph

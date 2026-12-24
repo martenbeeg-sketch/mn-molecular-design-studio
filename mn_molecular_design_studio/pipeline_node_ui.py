@@ -1070,6 +1070,19 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         _render_docking_box(values, defaults, target_path, key=key, rosetta=tile.workflow.endswith(".rosetta_ligand"))
         descriptors = [parameter for parameter in descriptors
                        if parameter["name"] not in docking_settings_ui.BOX_FIELDS | {"target_pdb"}]
+        if tile.workflow in {"ligand.docking.unidock_pro_assessment", "ligand.docking.redock_assess"}:
+            from .connected_ligand_screen import required_contact_inputs
+
+            if node["id"] in required_contact_inputs(graph):
+                st.caption("The H-bond filter needs a contact residue in author numbering (chain:number:name). "
+                           "Use the same site and numbering file for all engines on this receptor.")
+                for field in descriptors:
+                    if field["name"] in {"contact_residue", "target_numbering_file"}:
+                        field["required"] = True
+            if settings.get("engine") == "alphafold3":
+                for field in descriptors:
+                    if field["name"] == "accept_alphafold3_terms":
+                        field["required"] = True
     elif tile.workflow == "ligand.affinity.nesso" or tile.design_modes:
         if "target_pdb" not in sources:
             ready = _select_tile_target(values, label="Target protein structure", owner_id=owner_id,
@@ -2712,7 +2725,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             primary = [f for f in native_fields if f.get("section") == "basic"
                        or spec["category"] == "Analysis"]
             optional = [f for f in native_fields if f not in primary
-                        and f["name"] not in {"attach_surface_predictions", "publish_benchmark_refolds", "publish_screening"}]
+                        and f["name"] not in {"attach_surface_predictions", "publish_benchmark_refolds",
+                                              "publish_screening", "selected_filter_rows_only"}]
             _, upstream = _connected_inputs(graph, node["id"])
             connected_target = next((n["data"]["params"] for n in upstream if n["data"]["kind"] == "target"), {})
             if kind == "prediction_boltzgen_fold" and upstream:
@@ -2950,6 +2964,11 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 from mn_molecular_design_studio.benchmark_refolds import BENCHMARK_INPUTS, BENCHMARK_SELECTION_INPUTS
 
                 parent_kinds = {parent["data"]["kind"] for parent in parents}
+                filters = {parent["id"] for parent in parents if parent["data"]["kind"] == "filter"}
+                if any(edge["source"] in filters and edge["target"] == node["id"] and edge.get("sourceHandle", "out") == "out"
+                       for edge in graph["edges"]):
+                    setting = next(field for field in spec["fields"] if field["name"] == "selected_filter_rows_only")
+                    values["selected_filter_rows_only"] = _render_field(setting, values, key)
                 if parent_kinds & {"tile_pose_redocking", "tile_hybrid_pose_assessment", "docked_pose_rank", "ligand_pose_consensus"}:
                     setting = next(field for field in spec["fields"] if field["name"] == "publish_screening")
                     values["publish_screening"] = _render_field(setting, values, key)

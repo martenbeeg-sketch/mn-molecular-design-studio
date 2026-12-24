@@ -65,7 +65,8 @@ def render(values, *, owner_id, project_id, key, pharmacophore_query="", worker_
             index=int(values["connected_score_direction"] == "higher"), key=key + "-screen-direction",
             format_func=lambda value: "At or below" if value == "lower" else "At or above")
         values["connected_score_threshold"] = threshold.number_input(
-            "Cutoff", value=float(values["connected_score_threshold"]), step=.1, key=key + "-screen-cutoff")
+            "Cutoff", value=values["connected_score_threshold"], placeholder="Set before running",
+            step=.1, key=key + "-screen-cutoff")
         selected = []
     else:
         selected = st.multiselect("Completed docking runs", list(info), default=[ref for ref in old if ref in info],

@@ -5,6 +5,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 
+from . import screening_recipes
+
 
 @dataclass(frozen=True)
 class Recipe:
@@ -105,6 +107,36 @@ def _gromacs():
 
 
 RECIPES = {
+    "library_to_md_shortlist": Recipe(
+        "Library to MD shortlist",
+        "Prepare a library, screen with Uni-Dock Pro Hybrid, filter contacts and counter-screen. "
+        "Compare four engines on both receptors. Review the shortlist before starting MD.",
+        screening_recipes.library_to_shortlist,
+    ),
+    "hybrid_library_screen": Recipe(
+        "Prepare and screen a library",
+        "Start with compound files. Create fingerprints and centroids, then run a Uni-Dock Pro Hybrid "
+        "active-learning screen. Set the receptor, docking box and retained pose count.",
+        screening_recipes.library_screen,
+    ),
+    "hybrid_counter_screen": Recipe(
+        "Counter-screen saved docking hits",
+        "Choose saved poses, a score cutoff and primary contacts. Check geometry and H-bonds, then use "
+        "Uni-Dock Pro Hybrid to exclude hits with a counter-site H-bond.",
+        screening_recipes.counter_screen,
+    ),
+    "four_engine_redocking": Recipe(
+        "Redock with four engines",
+        "Compare Uni-Dock Pro Hybrid, RosettaLigand, AlphaFold 3 and Mol-1 on the same receptor, "
+        "reference ligand and compounds. Set the numbering and Pharmit query for each engine.",
+        partial(screening_recipes.redocking, paired=False),
+    ),
+    "paired_pose_shortlist": Recipe(
+        "Compare two receptors for MD",
+        "Redock selected compounds with four engines per receptor. Check pose agreement, geometry and "
+        "site contacts. Review missing evidence separately from rejected compounds.",
+        partial(screening_recipes.redocking, paired=True),
+    ),
     "dock_compounds": Recipe(
         "Dock a compound collection",
         "Choose a receptor and compounds from Datasets, then set the RosettaLigand docking box.",

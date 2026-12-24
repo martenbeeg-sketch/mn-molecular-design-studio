@@ -30,6 +30,11 @@ def prepared(tmp_path, monkeypatch):
         "ligand_sdf_input": dict(ligand_sdf="example.sdf"),
         "tile_complex_prepare": dict(workflow_parameters={"source_pdb": "sample.pdb"}),
         "tile_md_gromacs": dict(workflow_parameters={"ligand_key": "LIG"}),
+        "tile_prepare_library": dict(workflow_parameters=dict(
+            source_files=["screen.csv"], library_name="demo", output_directory="prepared")),
+        "tile_library_centroids": dict(workflow_parameters={"output_directory": "clusters"}),
+        "active_target": dict(target_pdb="receptor.pdb", reference_ligand_sdf="example.sdf"),
+        "active_docking": dict(worker_nodes=["preview"]),
     }
 
     def configure(key):
@@ -39,6 +44,21 @@ def prepared(tmp_path, monkeypatch):
             params.update(inputs.get(kind, {}))
             if kind.startswith("tile_docking_"):
                 params["workflow_parameters"].update(center_x=1., center_y=2., center_z=3.)
+            if kind == "docked_pose_source":
+                params["target_contacts"] = [dict(residue="A:10:SER", interaction="hydrogen_bond")]
+                if any(e["target"] == node["id"] for e in graph["edges"]):
+                    params["connected_score_threshold"] = -6.0
+                else:
+                    params["docking_sources"] = [dict(source_job="campaign/demo", field="vina_score",
+                                                      direction="lower", threshold=-6.0)]
+            if kind in {"tile_pose_redocking", "tile_hybrid_pose_assessment"}:
+                options = params["workflow_parameters"]
+                options.update(center_x=1., center_y=2., center_z=3., target_numbering_file="map.json",
+                               contact_residue="A:10:SER")
+                if kind == "tile_pose_redocking":
+                    options["pharmacophore_query"] = "features.json"
+                    if options["engine"] == "alphafold3":
+                        options["accept_alphafold3_terms"] = True
         return graph
 
     return configure
@@ -50,11 +70,13 @@ def test_recipe_is_connected_ready_and_reusable(key, prepared):
     review = review_pipeline(graph)
     assert review.ready, review.issues
     assert review.plan == graphs.validate_graph(graph, require_inputs=True, require_files=False)
-    results, = [node for node in graph["nodes"] if node["data"]["kind"] == "results"]
-    assert {edge["source"] for edge in graph["edges"]} == {n["id"] for n in graph["nodes"]} - {results["id"]}
+    ends = {n["id"] for n in graph["nodes"]} - {edge["source"] for edge in graph["edges"]}
+    assert ends and ends == {n["id"] for n in graph["nodes"] if n["data"]["kind"] == "results"
+                             or key == "hybrid_library_screen" and n["data"]["kind"] == "active_results"}
     assert len({tuple(n["position"].values()) for n in graph["nodes"]}) == len(graph["nodes"])
     clean = graphs.template_draft(graph)
     original = graphs.get_shared_pipeline_template(key)["graph"]
+    assert clean.get("layout_groups") == original.get("layout_groups")
     assert clean["edges"] == original["edges"]
     assert clean["nodes"] == original["nodes"]
 
@@ -178,3 +200,175 @@ def test_student_can_preview_and_fork_recipes_without_publishing(api_data):
         assert draft["id"] != record["graph"]["id"]
         assert {**draft, "id": record["graph"]["id"]} == record["graph"]
     assert client.post(base + "/save", json={"graph": draft, "name": "Student"}, headers=reader).status_code == 403
+
+
+@pytest.mark.parametrize("key", ["library_to_md_shortlist", "paired_pose_shortlist", "hybrid_counter_screen"])
+def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monkeypatch):
+    """Run the actual scheduler graph and filters with synthetic worker responses."""
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+    from mn_molecular_design_studio import candidate_execution, connected_ligand_screen, docked_pose_shortlist, workspace
+    from mn_molecular_design_studio.cluster import candidate_batches
+    from mn_molecular_design_studio.engine.workflow_engine.workflows import graph_pipeline as runner
+    from mn_molecular_design_studio.ligand_compounds import load_compound_set
+
+    graph = prepared(key)
+    ligand = Chem.AddHs(Chem.MolFromSmiles("CCO"))
+    assert AllChem.EmbedMolecule(ligand, randomSeed=42) == 0
+    sdf = tmp_path / "example.sdf"
+    with Chem.SDWriter(str(sdf)) as writer:
+        writer.write(ligand)
+    csv = tmp_path / "library.csv"
+    csv.write_text("id,smiles\nyes,CCO\nno,CC\nunknown,CO\n")
+    for node in graph["nodes"]:
+        data = node["data"]
+        if data["kind"] == "tile_prepare_library":
+            data["params"]["workflow_parameters"].update(source_files=[str(csv)], output_directory=str(tmp_path))
+        if data["kind"] == "tile_library_centroids":
+            data["params"]["workflow_parameters"]["output_directory"] = str(tmp_path)
+        if data["kind"] == "active_target":
+            data["params"].update(target_pdb=str(Path(__file__).parent / "fixtures/pdl1_p4_ca.pdb"),
+                                  reference_ligand_sdf=str(sdf))
+        if data["kind"] == "ligand_sdf_input":
+            data["params"]["ligand_sdf"] = str(sdf)
+        if "execution" in data:
+            data["execution"]["placement"] = "local"
+        for field in ("target_numbering_file", "pharmacophore_query"):
+            options = data["params"].get("workflow_parameters", {})
+            if field in options:
+                path = tmp_path / options[field]
+                path.write_text("{}")
+                options[field] = str(path)
+
+    def poses(engine, counter=False):
+        for compound in ("yes", "no", "unknown"):
+            metrics = {"pose_engine": engine, "posebusters_passed_all": True, "posebusters_failed_test_count": 0,
+                       "shortlist_target_direct_hbond_residues": 1, "target_side_chain_hydrogen_bond": True}
+            if counter:
+                metrics["target_residue_hydrogen_bond"] = None if compound == "unknown" else compound == "no"
+                if key == "library_to_md_shortlist":
+                    metrics["target_hydrogen_bond_regions"] = 0
+                elif compound != "unknown":
+                    metrics["target_hydrogen_bond_regions"] = int(compound == "no")
+            yield dict(candidate_id=compound, source_tool="pose_redocking", stage="analysis", metrics=metrics,
+                       raw_metadata=dict(compound_id=compound, ligand_smiles="CCO", pose_reference_sha256="frame",
+                                         pose_geometry=dict(smiles="CCO", xyz=[[0,0,0],[1,0,0],[2,1,0]])))
+
+    def prepare(request, parent, node, **kwargs):
+        field = {"prepare": "feature_manifest", "centroids": "centroid_manifest"}[node["id"]]
+        child = tmp_path / node["id"]
+        child.mkdir()
+        if field == "centroid_manifest":
+            assert request["parameters"]["library_id"] == "prepared"
+        (child / field).write_text("{}")
+        runner.write_json(child / "metadata.json", {"status": "completed", "success": True})
+        runner.write_json(child / "result.json", {"success": True, "outputs": {"library_id": "prepared", field: field}})
+        return child
+
+    def screen(parent, current, graph, wiring, upstream, *args):
+        recipe = connected_ligand_screen.active_recipe(graph, wiring, upstream)
+        steps = {n["data"]["kind"]: n["data"]["params"] for n in recipe["nodes"]}
+        assert steps["active_seed"]["library_id"] == steps["active_library"]["library_id"] == "prepared"
+        assert steps["active_docking"]["docking_mode"] == "hybrid"
+        assert steps["active_docking"]["worker_batch_size"] == 10_000
+        assert not graphs.screening_graph_issues(recipe)
+        return {"screening_run": "campaign/demo"}, {"nodes": {n["id"]: {"status": "completed"} for n in recipe["nodes"]}}
+
+    def collect(params, *args):
+        assert params["docking_sources"] == [dict(source_job="campaign/demo", field="vina_score",
+                                                   direction="lower", threshold=-6.)]
+        return list(poses("screen")), {}, []
+
+    def simulate(parent, node, current, source, params, fingerprint, settings, **kwargs):
+        workflow = params.get("workflow_parameters", {})
+        assert settings["batch_size"] == (50 if node["data"]["kind"] == "tile_pose_redocking" else 500)
+        if key == "library_to_md_shortlist" and workflow:
+            path = source["workflow_inputs"]["compounds"]["tile_artifact"]["path"]
+            assert {row["compound_id"] for row in load_compound_set(Path(path))["compounds"]} == {"yes", "no", "unknown"}
+        if node["data"]["kind"] == "tile_pose_redocking":
+            assert workflow["export_pose_geometry"]
+        rows = list(poses(workflow.get("engine", "screen"), node["id"].startswith("counter")))
+        return runner._local_source(parent, node["id"], rows), "completed"
+
+    monkeypatch.setattr(candidate_execution, "tick", simulate)
+    monkeypatch.setattr(candidate_batches, "actor", lambda *args, **kwargs: {})
+    monkeypatch.setattr(docked_pose_shortlist, "collect", collect)
+    monkeypatch.setattr(connected_ligand_screen, "run_screen", screen)
+    monkeypatch.setattr(runner, "_submit", prepare)
+    monkeypatch.setattr(workspace, "mark_studio_job", lambda *a, **k: None)
+    run = runner.run_graph_pipeline(graph, key, "owner", "project", reuse_completed=False)
+    state = runner.read_json(run / "graph_execution.json")
+    assert state["status"] == "completed", [step.get("error") for step in state["nodes"].values() if step.get("error")]
+    rows = runner.read_json(run / "result.json")["outputs"]["candidates"]
+    pairs = [(r["raw_metadata"]["pipeline_result_node"], r["raw_metadata"]["compound_id"]) for r in rows]
+    if key != "hybrid_counter_screen":
+        assert sorted(pairs) == [("fail", "no"), ("out", "yes"), ("unresolved", "unknown")]
+    else:
+        assert pairs == [("output", "yes")]
+
+
+def test_hybrid_templates_are_discoverable_and_start_without_project_choices(prepared):
+    entries, errors = catalog("owner", None, None)
+    assert not errors
+    cards = {e.key: e for e in entries if e.matches("", "Small molecules")}
+    for key, count in (("hybrid_library_screen", 13), ("hybrid_counter_screen", 10),
+                       ("four_engine_redocking", 8), ("paired_pose_shortlist", 20),
+                       ("library_to_md_shortlist", 39)):
+        graph = cards[key].graph
+        assert len(graph["nodes"]) == count
+        assert not review_pipeline(graph).ready
+        for node in graph["nodes"]:
+            data = node["data"]
+            if data["kind"] == "results":
+                assert not data["params"]["publish_screening"]
+            if data["kind"] == "docked_pose_source":
+                assert data["params"]["connected_score_threshold"] is None
+                assert not data["params"]["target_contacts"] and not data["params"]["docking_sources"]
+            if data["kind"] == "tile_pose_redocking":
+                assert set(data["params"]["workflow_parameters"]) == {"engine"}
+    assert cards["library_to_md_shortlist"].matches("hybrid md")
+    assert cards["hybrid_counter_screen"].matches("counter-screen")
+    assert not graphs.screening_graph_issues(cards["library_to_md_shortlist"].graph)
+
+
+def test_connected_screen_checks_inputs_before_the_expensive_stages(prepared):
+    graph = prepared("library_to_md_shortlist")
+    by_kind = {n["data"]["kind"]: n for n in graph["nodes"]}
+    by_id = {n["id"]: n["data"]["params"] for n in graph["nodes"]}
+    by_kind["active_accumulate"]["data"]["params"]["retained_pose_count"] = 0
+    by_kind["active_target"]["data"]["params"]["reference_ligand_sdf"] = ""
+    by_id["poses"]["connected_score_threshold"] = None
+    by_id["primary-alphafold3"]["workflow_parameters"].pop("accept_alphafold3_terms")
+    by_id["counter-screen"]["workflow_parameters"].pop("target_numbering_file")
+    by_id["counter-mol1"]["workflow_parameters"].pop("contact_residue")
+    issues = {i.node_id: i.message for i in review_pipeline(graph).issues}
+    assert "Retain poses" in issues[by_kind["active_accumulate"]["id"]]
+    assert "reference ligand" in issues[by_kind["active_target"]["id"]]
+    assert "cutoff" in issues["poses"]
+    assert "weight terms" in issues["primary-alphafold3"]
+    assert "residue map" in issues["counter-screen"]
+    assert "contact residue" in issues["counter-mol1"]
+    by_id["poses"].update(connected_score_threshold=0, target_contacts=[])
+    assert any(i.node_id == "poses" and "primary contact" in i.message for i in review_pipeline(graph).issues)
+    # Removing a contact filter removes its input requirement on that branch only.
+    by_id["hits"]["rules"] = by_id["hits"]["rules"][1:]
+    issues = {i.node_id for i in review_pipeline(graph).issues}
+    assert "poses" not in issues and "counter-mol1" in issues
+
+
+def test_paired_screen_shares_inputs_and_keeps_engine_batches_independent(prepared):
+    from mn_molecular_design_studio.candidate_execution import node_policy
+
+    graph = prepared("library_to_md_shortlist")
+    plan = graphs.validate_graph(graph)
+    nodes = {n["id"]: n["data"] for n in graph["nodes"]}
+    nodes["primary-unidock_pro"]["execution"]["batch_size"] = 200
+    for side in ("primary", "counter"):
+        parents = plan["incoming"][side + "-poses"]
+        assert {nodes[key]["params"]["workflow_parameters"]["engine"] for key in parents} == {
+            "unidock_pro", "rosetta_ligand", "mol1", "alphafold3"}
+        for key in parents:
+            assert {e["targetHandle"]: e["source"] for e in plan["incoming_edges"][key]} == {
+                "target": side, "reference_ligand": side + "-ligand", "compounds": "selected"}
+            assert node_policy(graph, nodes[key])["batch_size"] == (200 if key == "primary-unidock_pro" else 50)
+    assert set(plan["incoming"]["counter-screen"]) == {"counter", "counter-ligand", "primary-set"}

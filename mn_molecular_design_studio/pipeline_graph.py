@@ -255,7 +255,9 @@ NODE_CATALOG = {
     "results": _spec("results", "Results & comparison", "Results", "Collect candidate structures, measurements and linked runs from connected branches.", accepts=["backbone", "sequence", "prediction", "candidates", "analysis", "md_analysis", "md_trajectory"], output=None, color="#5d7b6c", fields=[
         field("attach_surface_predictions", "Attach surface predictions to the Dataset structure", False, kind="boolean"),
         field("publish_screening", "Add final docking and interaction results to Data Browser", True, kind="boolean"),
-        field("publish_benchmark_refolds", "Save representative benchmark refolds to Data Browser", False, kind="boolean")]),
+        field("publish_benchmark_refolds", "Save representative benchmark refolds to Data Browser", False, kind="boolean"),
+        field("selected_filter_rows_only", "Only collect passing rows from the Pass connection", False, kind="boolean",
+              help="The filter keeps its full review table. Failed and unresolved rows can go to separate Results steps.")]),
     "ipsae": _spec("ipsae", "ipSAE & Structure Analysis", "Analysis", "Analyze saved candidate structures and any saved PAE matrices, then pass measured evidence forward with candidate identity and provenance intact. Pairwise PAE enables ipSAE, directional i_pAE, and i_pDAE. Separate design and cofold complexes enable both binder-fitted shape RMSD and target-aligned binder-pose RMSD. RFD4 native target-aligned refold RMSD remains separately attributed to RFD4. No prediction is launched.", accepts=["backbone", "sequence", "prediction", "candidates"], output="candidates", workflow="analysis.ipsae", color="#9a7854", fields=[field("pae_cutoff", "ipSAE PAE cutoff (Å)", 10., minimum=0., maximum=100., help="Used only for candidates with a saved pairwise PAE matrix."), field("dist_cutoff", "Directional i_pAE contact distance (Å)", 10., minimum=0., maximum=100., help="Cα contact distance for PAE-derived i_pAE measurements."), field("ipdae_contact_cutoff", "i_pDAE contact cutoff (Å)", 8., minimum=0., maximum=100., help="Cα contact cutoff used by the BindCraft2-definition i_pDAE recalculation."), field("structure_contact_cutoff", "Interface contact distance (Å)", 4., minimum=0., maximum=100., help="Heavy-atom distance for structure contacts and designed-interface preservation."), field("hotspot_contact_cutoff", "Hotspot contact distance (Å)", 5., minimum=0., maximum=100., help="Heavy-atom distance used only when target hotspot residues are annotated." )]),
     "rosetta_metrics": _spec("rosetta_metrics", "Rosetta Interface Analysis", "Analysis", "Calculate PyRosetta interface, packing, SASA, hydrogen-bond, and binder surface metrics.", accepts=["prediction"], output="prediction", workflow="analysis.rosetta", color="#9a7854", fields=[]),
     "refold_select": _spec("refold_select", "Select best refold", "Collection",
@@ -504,7 +506,7 @@ NODE_CATALOG.update({
             field("docking_sources", "Docking runs and their score cutoffs", [], kind="json", section="basic"),
             field("connected_score_field", "Connected screen score", "vina_score", kind="text", section="basic"),
             field("connected_score_direction", "Connected screen ranking", "lower", kind="select", options=["lower","higher"], section="basic"),
-            field("connected_score_threshold", "Connected screen cutoff", -14.154, section="basic"),
+            {**field("connected_score_threshold", "Connected screen cutoff", None, section="basic"), "nullable": True},
             field("target_source_structure_id", "Target from Datasets", "", kind="text", section="basic"),
             field("target_contacts", "Contacts in author numbering", [], kind="json"),
             field("contact_reference_job_id", "Reference interaction result", "", kind="text"),
@@ -2963,6 +2965,13 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
                       and executions[node_id].get("workstation_batches")]
         if len(inheriting) != 1:
             raise ValueError("Initial workstation batch counts in Pipeline settings need exactly one enabled generator using those settings.")
+    contact_inputs = set()
+    if require_inputs and any(n["data"]["kind"] in {"docked_pose_source", "tile_hybrid_pose_assessment",
+                                                   "ligand_pose_consensus"} for n in nodes.values()):
+        from .connected_ligand_screen import required_contact_inputs
+
+        contact_inputs = required_contact_inputs(graph)
+
     def validate_step(node_id, node):
         kind = node["data"]["kind"]
         execution = executions[node_id]
@@ -3042,6 +3051,8 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
                     raise PipelineInputError(node_id, "Connect multiple trajectories to MD Analysis or Results. Other MD steps require one trajectory.")
         if kind in tile_workflows.TILES:
             linked = {edge.get("targetHandle", "in"): edge["source"] for edge in incoming_edges[node_id]}
+            if node_id in contact_inputs and not node["data"]["params"]["workflow_parameters"].get("contact_residue"):
+                raise PipelineInputError(node_id, "Set the H-bond contact residue in author numbering (chain:number:name).")
             amber_preparation = None
             if kind in OPENMM_MD_NODES and "amber_system" in linked:
                 amber_preparation = nodes[linked["amber_system"]]["data"]["params"]["workflow_parameters"]
@@ -3121,6 +3132,16 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
             target_path = str(node["data"]["params"].get("target_pdb") or "").strip()
             if not target_path or (require_files and not Path(target_path).expanduser().is_file()):
                 raise PipelineInputError(node_id, "Choose an existing imported receptor structure.")
+            if any(nodes[dest]["data"]["kind"] == "active_docking" and
+                   nodes[dest]["data"]["params"]["docking_mode"] in {"hybrid", "ligand_based"}
+                   for dest in outgoing[node_id]):
+                target = node["data"]["params"]
+                ligand = target.get("reference_ligand_sdf") or target.get("alignment_ligand_sdf")
+                if not ligand or (require_files and not Path(ligand).expanduser().is_file()):
+                    raise PipelineInputError(node_id, "Choose the reference ligand SDF for this docking mode.")
+        if require_inputs and kind == "active_accumulate" and not node["data"]["params"]["retained_pose_count"]:
+            if any(n["data"]["kind"] == "active_results" and outgoing[n["id"]] for n in nodes.values()):
+                raise PipelineInputError(node_id, "Retain poses for the connected selection step.")
         if require_inputs and kind == 'cofold_input':
             params = node['data']['params']
             from mn_molecular_design_studio.pipeline_molecule_inputs import PROTEIN_PARTNER_TASKS, WIRED_FIELDS
@@ -3232,7 +3253,11 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
             params = node["data"]["params"]
             try:
                 check_selection(params["docking_sources"], require_cutoffs=require_inputs and not incoming[node_id])
+                if require_inputs and incoming[node_id] and params["connected_score_threshold"] is None:
+                    raise ValueError("Set the score cutoff for the connected screen.")
                 params["target_contacts"] = normalize_contact_rules(params["target_contacts"])
+                if node_id in contact_inputs and not params["target_contacts"]:
+                    raise ValueError("Add a primary contact under Interaction tools and contact rules for the H-bond filter.")
             except ValueError as exc:
                 raise PipelineInputError(node_id, str(exc)) from exc
         if require_inputs and kind == "tile_hybrid_pose_assessment":
@@ -3665,7 +3690,8 @@ _TEMPLATE_INPUT_FIELDS = {
     "bioemu2_structure_text", "centroid_manifest", "condition_spec", "dna_sequences", "feature_manifest",
     "library_id", "ligand", "ligand_ccd_codes", "ligand_selection", "ligand_smiles", "manual_ids",
     "motif_example", "partner_protein_sequences", "protein_selection", "protein_sequences", "rna_sequences",
-    "docking_sources", "target_contacts", "run_reference", "scaffold_ids", "selected_candidate_ids", "selected_docking_poses", "target_name",
+    "docking_sources", "connected_score_threshold", "target_contacts", "run_reference", "scaffold_ids",
+    "selected_candidate_ids", "selected_docking_poses", "target_name",
     "target_protein_sequences", "target_sequence", "target_source_molecule_id", "target_source_structure_id",
     "topology_relative_path", "worker_nodes", "gpu_selection", "ssh_user", "deadline_at",
     "gpu_device", "workstation_selection", "option_id", "project_id", "job_id", "run_id", "source_job",
