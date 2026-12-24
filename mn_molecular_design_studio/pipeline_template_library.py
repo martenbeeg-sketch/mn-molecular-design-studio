@@ -75,6 +75,30 @@ def use(user, scope, template_id, project_id=None):
     return graphs.template_draft(_read(path)["graph"])
 
 
+def preview(graph):
+    """Preview exactly the settings and labels recipients will see, without source metadata."""
+    draft = graphs.template_draft(graph)
+    draft["name"] = "New template"
+    draft["viewport"] = {k: draft["viewport"][k] for k in ("x", "y", "zoom")}
+    if "task_configuration" in draft:
+        # Method settings already live on the nodes. Exclude the free-form task request.
+        info = draft["task_configuration"]
+        draft["task_configuration"] = {k: info[k] for k in ("task_id", "version", "mode", "binder_format") if k in info}
+    if "shared_campaign" in draft:
+        campaign = draft["shared_campaign"]
+        draft["shared_campaign"] = graphs._template_settings(campaign)
+        # A target_node is an internal graph reference, not a target file.
+        if campaign.get("target_node") in {node["id"] for node in draft["nodes"]}:
+            draft["shared_campaign"]["target_node"] = campaign["target_node"]
+    for node in draft["nodes"]:
+        data = node["data"]
+        data["label"] = graphs.NODE_CATALOG[data["kind"]]["label"]
+        data.pop("description", None)
+    for index, group in enumerate(draft.get("layout_groups", []), 1):
+        group["name"] = f"Group {index}"
+    return draft
+
+
 def save(user, *, scope, name, graph, project_id=None):
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 160:
         raise ValueError("Enter a template name of 1 to 160 characters.")
@@ -87,23 +111,9 @@ def save(user, *, scope, name, graph, project_id=None):
     else:
         root = _root(user, scope, project_id)
     owner = str(user["id"])
-    # Never use the original pipeline ID, title or free-form annotations in a published copy.
     key = _digest(scope, project_id, owner, name.casefold())[:32]
-    draft = graphs.template_draft(graph)
+    draft = preview(graph)
     draft.update(id=key, name=name)
-    draft["viewport"] = {k: draft["viewport"][k] for k in ("x", "y", "zoom")}
-    if "task_configuration" in draft:
-        # Method settings already live on the nodes. Exclude the free-form task request.
-        info = draft["task_configuration"]
-        draft["task_configuration"] = {k: info[k] for k in ("task_id", "version", "mode", "binder_format") if k in info}
-    if "shared_campaign" in draft:
-        draft["shared_campaign"] = graphs._template_settings(draft["shared_campaign"])
-    for node in draft["nodes"]:
-        data = node["data"]
-        data["label"] = graphs.NODE_CATALOG[data["kind"]]["label"]
-        data.pop("description", None)
-    for index, group in enumerate(draft.get("layout_groups", []), 1):
-        group["name"] = f"Group {index}"
     if scope == "lab":
         return graphs._template_summary(graphs.save_shared_pipeline_template(draft, name=name))
 

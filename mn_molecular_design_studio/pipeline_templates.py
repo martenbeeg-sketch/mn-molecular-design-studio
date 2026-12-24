@@ -14,6 +14,8 @@ class Template:
     graph: dict
     origin: str
     group: str = ""
+    revision: str = ""
+    mine: bool = False
 
     @property
     def sources(self):
@@ -64,7 +66,7 @@ def available(graph, preset):
     return preset is None or all(n["data"]["kind"] in preset["nodes"] for n in graph["nodes"])
 
 
-def catalog(owner_id, project_id, preset):
+def catalog(owner_id, project_id, preset, *, user=None):
     """Read each visible definition independently, without persisting or opening a draft."""
     entries, unavailable = [], []
     shared = dict.fromkeys(graphs.shared_template_ids(), "")
@@ -81,7 +83,8 @@ def catalog(owner_id, project_id, preset):
             if not graph["nodes"]:
                 raise ValueError("Empty template")
             entries.append(Template(key, record["name"], record.get("description", ""), graph,
-                                    "Shared" if record.get("saved_at") else "Studio", group))
+                                    "Lab" if record.get("saved_at") else "Studio", group,
+                                    record.get("revision", "")))
         except (ValueError, KeyError, TypeError, LookupError, OSError):
             unavailable.append(key)
     if project_id:
@@ -89,7 +92,26 @@ def catalog(owner_id, project_id, preset):
             try:
                 graph = graphs.new_pipeline_from_template(owner_id, project_id, item["id"])
                 if available(graph, preset):
-                    entries.append(Template(item["id"], item["name"], "", graph, "Project"))
+                    # Legacy records belong to one account in this project.
+                    entries.append(Template(item["id"], item["name"], "Private to you in this project.",
+                                            graph, "Personal"))
             except (ValueError, KeyError, TypeError, LookupError, OSError):
                 unavailable.append(item.get("id"))
+    if user and str(user.get("id")) == owner_id:
+        from . import pipeline_template_library as library
+
+        audiences = [("personal", None)]
+        if project_id:
+            audiences.append(("project", project_id))
+        for scope, project in audiences:
+            try:
+                saved, broken = library.entries(user, scope, project, include_graph=True)
+            except (OSError, ValueError):
+                unavailable.append(scope)
+                continue
+            unavailable.extend(broken)
+            for record in saved:
+                if available(record["graph"], preset):
+                    entries.append(Template(record["id"], record["name"], "", record["graph"],
+                                            scope.title(), revision=record["revision"], mine=record["mine"]))
     return entries, unavailable

@@ -896,7 +896,7 @@ function Editor({args}){
               <strong>Pipeline</strong>
               <button onClick={()=>openCanvasDialog('save')}>Save <kbd>Ctrl S</kbd></button>
               <button onClick={()=>openCanvasDialog('save_as')}>Save as…</button>
-              {args.can_edit_templates && <button disabled={!nodes.length} onClick={()=>openCanvasDialog('save_template')}>Save as shared template</button>}
+              {!readOnly && <button disabled={!nodes.length} onClick={()=>openCanvasDialog('save_template')}>Save as template…</button>}
               <button onClick={()=>openCanvasDialog('versions')}>Versions</button>
               <button onClick={()=>openCanvasDialog('runs')}>Runs</button>
             </section>}

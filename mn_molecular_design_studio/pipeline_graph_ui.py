@@ -1660,27 +1660,62 @@ def _open_template_view(template_id, return_prefix, project_id, *, working_route
     }
 
 
-def _show_save_pipeline_template(prefix, submit_api):
+def _show_save_pipeline_template(prefix, submit_api, project_id, can_edit_templates):
+    from .pipeline_template_library import preview
+    from .pipeline_templates_ui import show_diagram
+
     key = prefix + "-template-source"
     source = st.session_state.get(key)
     if not source:
         return
 
-    @st.dialog("Save as shared template", on_dismiss=lambda: st.session_state.pop(key, None))
+    @st.dialog("Save as template", on_dismiss=lambda: st.session_state.pop(key, None))
     def dialog():
-        name = st.text_input("Template name", value=source["name"], max_chars=160,
+        try:
+            recipe = preview(source)
+        except (ValueError, KeyError, TypeError) as exc:
+            st.error(f"Check the steps and connections before saving a template. {exc}")
+            return
+        audiences = ["Personal"]
+        if project_id:
+            audiences.append("Project")
+        if can_edit_templates:
+            audiences.append("Lab")
+        audience = st.segmented_control("Who can use this template?", audiences, default="Personal",
+                                        required=True, key=key + "-scope")
+        if audience == "Project":
+            from .workspace import load_organization
+            project = next((p["name"] for p in load_organization()["projects"] if p["id"] == project_id), "this project")
+            st.caption("Everyone with access to " + project + " can use a copy.")
+        elif audience == "Lab":
+            st.caption("Everyone signed in to Studio can use a copy.")
+        else:
+            st.caption("Only you can use it, across your projects." +
+                       ("" if project_id else " Choose a project first to share with its members."))
+        name = st.text_input("Template name", max_chars=160, placeholder="Give this workflow a reusable name",
                              key=key + "-name-" + source["id"]).strip()
-        st.caption("All signed-in users can use this template. Project inputs are chosen when setting up a pipeline.")
-        if st.button("Save template", type="primary", disabled=not name, key=prefix + "-publish-template"):
+        show_diagram(recipe)
+        st.write("Keeps steps, connections, method settings and batch sizes.")
+        st.caption("Each person chooses their own inputs. Saved selections, results, custom labels and notes are excluded.")
+        save, cancel = st.columns(2)
+        if cancel.button("Cancel", width="stretch", key=key + "-cancel"):
+            st.session_state.pop(key, None)
+            st.rerun()
+        if save.button("Save template", type="primary", disabled=not name, width="stretch",
+                       key=prefix + "-publish-template"):
             try:
-                submit_api("/api/v1/pipelines/shared-templates/save", {"graph": source, "name": name})
+                saved = submit_api("/api/v1/pipelines/template-library/save", {
+                    "graph": recipe, "name": name, "scope": audience.lower(),
+                    **({"project_id": project_id} if audience == "Project" else {}),
+                })
             except (ValueError, RuntimeError, OSError, LookupError) as exc:
                 st.error(str(exc))
                 return
             st.session_state.pop(key, None)
             st.session_state[prefix + "-view"] = "library"
             st.session_state[prefix + "-library-next-section"] = "Templates"
-            st.session_state[prefix + "-library-notice"] = f"Saved shared template {name}."
+            st.session_state[prefix + "-show-template"] = {"id": saved["id"], "origin": audience}
+            st.session_state[prefix + "-library-notice"] = f"Saved {name} to {audience} templates."
             st.rerun()
 
     dialog()
@@ -1884,17 +1919,28 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
                         _start_template_setup(project_id, draft)
                         st.session_state.pop(prefix + "-choose-inputs", None)
                         st.rerun()
-            choice = gallery(prefix, owner_id, project_id, preset)
+            choice = gallery(prefix, owner_id, project_id, preset, user=database_user,
+                             can_edit_templates=can_edit_templates)
             if choice:
                 action, item = choice
-                try:
-                    if action == "preview":
-                        _open_template_view(item.key, prefix, project_id, preset=preset)
-                    else:
-                        _start_template_setup(project_id, item.graph, key=item.key)
-                    st.rerun()
-                except (ValueError, RuntimeError, OSError, LookupError) as exc:
-                    st.error(str(exc))
+                if action == "copy":
+                    st.session_state[prefix + "-template-source"] = item.graph
+                elif action == "remove":
+                    st.session_state[prefix + "-template-removal"] = item
+                else:
+                    try:
+                        if action == "preview":
+                            _open_template_view(item.key, prefix, project_id, preset=preset)
+                        else:
+                            _start_template_setup(project_id, item.graph, key=item.key)
+                        st.rerun()
+                    except (ValueError, RuntimeError, OSError, LookupError) as exc:
+                        st.error(str(exc))
+            if removal := st.session_state.get(prefix + "-template-removal"):
+                from .pipeline_templates_ui import confirm_removal
+                confirm_removal(prefix, removal, project_id, submit_api)
+            else:
+                _show_save_pipeline_template(prefix, submit_api, project_id, can_edit_templates)
             return
         if not project_id:
             st.info("Choose a project to access saved pipelines and run history.")
@@ -1930,7 +1976,7 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
                     with actions.popover("Actions", width="stretch"):
                         if st.button("Edit a copy", key=prefix + "-fork-" + graph["id"]):
                             _edit_copy(prefix, graph)
-                        if can_edit_templates and st.button("Save as shared template", key=prefix + "-save-template-" + graph["id"]):
+                        if st.button("Save as template…", key=prefix + "-save-template-" + graph["id"]):
                             st.session_state[prefix + "-template-source"] = graph
                         if st.button("Move to Trash", key=prefix + "-trash-" + graph["id"]):
                             _change_pipeline_trash(prefix, draft, project_id, submit_api, trashed=True)
@@ -1943,8 +1989,7 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
                     if _change_archive_status(selected, project_id, submit_api, archived=False):
                         _activate_graph(prefix, selected["graph"], selected["revision"])
                         st.rerun()
-        if can_edit_templates:
-            _show_save_pipeline_template(prefix, submit_api)
+        _show_save_pipeline_template(prefix, submit_api, project_id, can_edit_templates)
 
 
 def _show_pipeline_versions(prefix, owner_id, project_id, graph, draft, submit_api):
@@ -2575,7 +2620,7 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                             st.success(f"Saved {graph['name']}.")
                             link = urlencode({"pipeline": graph["id"], "pipeline_project": project_id})
                             st.markdown(f"[Open saved pipeline](?{link})")
-                    elif action_type == "save_template" and can_edit_templates:
+                    elif action_type == "save_template" and not in_trash:
                         st.session_state[prefix + "-template-source"] = graph
                     elif action["type"] == "save_as":
                         if not project_id:
@@ -2619,8 +2664,8 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
         st.session_state.pop(prefix + "-campaign-open", None)
     _show_pipeline_resources(prefix, owner_id, project_id, submit_api, level=level)
     _show_pipeline_versions(prefix, owner_id, project_id, graph, saved_draft, submit_api)
-    if can_edit_templates:
-        _show_save_pipeline_template(prefix, submit_api)
+    if not in_trash:
+        _show_save_pipeline_template(prefix, submit_api, project_id, can_edit_templates)
     _show_pipeline_save_as(prefix, project_id, submit_api)
     _show_pipeline_save_project(prefix, graph, save_project_selector or project_selector, submit_api, read_only_projects)
     _show_node_editor(prefix, preset=preset, owner_id=owner_id, project_id=project_id, submit_api=submit_api,

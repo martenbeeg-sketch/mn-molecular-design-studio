@@ -119,3 +119,111 @@ def test_scoped_templates_ignore_bad_records_and_block_archived_projects(api_dat
     monkeypatch.setattr(workspace, "load_organization", lambda *_: {"projects": [dict(project, archived_at="2026")]})
     with pytest.raises(ValueError):
         library.save(user, scope="project", project_id=project["id"], name="Test", graph=source())
+
+
+def test_gallery_limits_access_and_respects_presets_and_private_legacy_copies(api_data):
+    from mn_molecular_design_studio.pipeline_templates import catalog
+
+    project = api_data["project"]["id"]
+    student, other = api_data["student"], api_data["other"]
+    library.save(student, scope="personal", name="My pairs", graph=source())
+    library.save(student, scope="project", project_id=project, name="Team pairs", graph=source())
+    library.save(api_data["admin"], scope="lab", name="Lab pairs", graph=source())
+    path = graphs.scope_root(student["id"], project) / "templates" / ("b" * 32 + ".json")
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(dict(id=path.stem, name="Legacy pairs", created_at="2025", graph=source())))
+
+    def shown(user, project_id, preset=None):
+        items, _ = catalog(user["id"], project_id, preset, user=user)
+        return {item.name: item.origin for item in items if item.origin != "Studio"}
+
+    assert shown(student, None) == {"My pairs": "Personal", "Lab pairs": "Lab"}
+    assert shown(student, project) == {"My pairs": "Personal", "Team pairs": "Project",
+                                       "Lab pairs": "Lab", "Legacy pairs": "Personal"}
+    assert shown(other, project) == {"Lab pairs": "Lab"}
+    assert shown(api_data["admin"], project) == {"Team pairs": "Project", "Lab pairs": "Lab"}
+    assert not shown(student, project, {"nodes": ["results"]})
+
+
+def test_student_can_save_personal_template_and_share_separate_project_copy(api_data):
+    from streamlit.testing.v1 import AppTest
+
+    user = api_data["student"]
+    project = api_data["project"]["id"]
+    graphs.save_definition(source(), user["id"], project)
+    app = AppTest.from_string(f"""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph_ui import render_pipeline_builder
+from mn_molecular_design_studio import pipeline_template_library as library
+user = {user!r}
+def submit(path, payload):
+    if path == "/api/v1/pipelines/template-library/save":
+        assert "PRIVATE" not in str(payload)
+        return library.save(user, **payload)
+    assert path == "/api/v1/pipelines/template-library/remove"
+    return library.remove(user, **payload)
+render_pipeline_builder(owner_id=user["id"], database_user=user, project_selector=lambda _: {project!r},
+                        submit_api=submit, search_jobs=lambda **kw: {{"items": []}})
+""", default_timeout=10).run()
+    prefix = "visual-pipeline-" + project
+
+    def click(label):
+        next(button for button in app.button if button.label == label).click().run()
+        assert not app.exception and not app.error
+
+    def publish(name):
+        next(field for field in app.text_input if field.label == "Template name").set_value(name).run()
+        click("Save template")
+
+    assert not app.exception
+    click("Save as template…")
+    control = prefix + "-template-source-scope"
+    assert app.segmented_control(key=control).value == "Personal"
+    assert app.segmented_control(key=control).options == ["Personal", "Project"]
+    publish("My work")
+    assert app.selectbox(key=prefix + "-template-origin").value == "Personal"
+    click("Copy or share…")
+    app.segmented_control(key=control).set_value("Project").run()
+    publish("Class example")
+    assert app.selectbox(key=prefix + "-template-origin").value == "Project"
+    assert library.entries(user, "project", project)[0][0]["name"] == "Class example"
+    click("Remove…")
+    click("Cancel")
+    click("Remove…")
+    click("Remove template")
+    assert not library.entries(user, "project", project)[0]
+    assert len(library.entries(user, "personal")[0]) == 1
+    assert len(graphs.list_definitions(user["id"], project)) == 1
+    assert app.selectbox(key=prefix + "-template-origin").value == "All sources"
+    assert any(t.value == "My work" for t in app.text)
+
+
+def test_instructor_can_select_lab_in_template_dialog(api_data):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph import new_graph
+from mn_molecular_design_studio.pipeline_graph_ui import _show_save_pipeline_template
+st.session_state["test-template-source"] = new_graph("md_analysis")
+_show_save_pipeline_template("test", None, None, True)
+""").run()
+    assert not app.exception
+    audience = app.segmented_control(key="test-template-source-scope")
+    assert audience.options == ["Personal", "Lab"] and audience.value == "Personal"
+    audience.set_value("Lab").run()
+    assert any("Everyone signed in" in c.value for c in app.caption)
+
+
+def test_preview_is_portable_and_repeatable_across_all_registered_templates():
+    keys = list(graphs.SHARED_TEMPLATE_STARTERS)
+    keys.extend(r["id"] for point in graphs.PROTEIN_DESIGN_STARTING_POINTS for r in point["routes"])
+    for key in keys:
+        original = graphs.use_shared_pipeline_template(key)
+        clean = library.preview(original)
+        assert clean["edges"] == original["edges"]
+        assert dict(library.preview(clean), id=clean["id"]) == clean
+    source_graph = graphs.use_shared_pipeline_template("compare_docking_cofolding")
+    target = source_graph["nodes"][0]["id"]
+    source_graph["shared_campaign"] = {"target_node": target, "workstation_selection": "PRIVATE"}
+    assert library.preview(source_graph)["shared_campaign"] == {"target_node": target}

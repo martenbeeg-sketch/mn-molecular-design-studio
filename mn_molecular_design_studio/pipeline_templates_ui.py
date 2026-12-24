@@ -8,7 +8,7 @@ from html import escape
 
 import streamlit as st
 
-from . import workspace_controls as controls
+from . import pipeline_graph as graphs, workspace_controls as controls
 from .pipeline_templates import catalog
 
 
@@ -120,16 +120,33 @@ def _include_all_in_search(base):
         st.session_state[base + "-topic"] = "All"
 
 
-def gallery(prefix, owner_id, project_id, preset):
-    entries, errors = catalog(owner_id, project_id, preset)
+def gallery(prefix, owner_id, project_id, preset, *, user=None, can_edit_templates=False):
+    entries, errors = catalog(owner_id, project_id, preset, user=user)
     base = prefix + "-template"
+    origins = [label for label in ("Personal", "Project", "Lab", "Studio")
+               if any(item.origin == label for item in entries)]
+    saved = st.session_state.pop(prefix + "-show-template", None)
+    if st.session_state.pop(base + "-reset", False) or saved:
+        st.session_state[base + "-search"] = ""
+        st.session_state.pop(base + "-topic", None)
+        st.session_state[base + "-origin"] = "All sources"
+    if saved:
+        st.session_state[prefix + "-last-template"] = saved["id"]
+        st.session_state[base + "-origin"] = saved["origin"] if saved["origin"] in origins else "All sources"
+    filters = controls.header(base + "-filters")
+    with filters:
+        if len(origins) > 1:
+            origin = st.selectbox("Show templates from", ["All sources", *origins], key=base + "-origin",
+                                  width=160, label_visibility="collapsed")
+            if origin != "All sources":
+                entries = [item for item in entries if item.origin == origin]
     recent = st.session_state.get(prefix + "-last-template")
     all_cards, _ = _cards(entries, "", "All", recent)
     topics = ["All", "Small molecules", "Proteins", "MD", "Analysis"]
     if len(all_cards) > len(_FEATURED):
         topics.insert(0, "Featured")
     default = "All" if st.session_state.get(base + "-search") else topics[0]
-    with controls.header(base + "-filters"):
+    with filters:
         topic = st.segmented_control("Template category", topics,
                                      format_func=lambda label: f"All · {len(all_cards)}" if label == "All" else label,
                                      key=base + "-topic", default=default, required=True, wrap=True,
@@ -146,7 +163,7 @@ def gallery(prefix, owner_id, project_id, preset):
         if entries:
             st.info("No templates match. Try another tool name or clear the filters.")
             st.button("Clear filters", key=base + "-clear", on_click=st.session_state.update,
-                      args=({base + "-topic": "All", base + "-search": ""},))
+                      args=({base + "-topic": "All", base + "-search": "", base + "-origin": "All sources"},))
         else:
             st.info("No complete templates in this tool view. Start from inputs or choose another preset.")
         return
@@ -156,14 +173,18 @@ def gallery(prefix, owner_id, project_id, preset):
             row = st.columns(2)
         with row[index % 2], st.container(border=True, gap="xsmall"):
             key = item.key
-            project = item.origin == "Project"
-            if project:
+            scoped = item.origin in {"Personal", "Project"}
+            if scoped:
                 st.text(item.name)
             elif st.button(item.name, key=base + "-" + key, type="tertiary",
                            icon=":material/visibility:", help="Preview the full canvas"):
                 return "preview", item
             steps = len(item.graph["nodes"])
-            tag = "Recently used" if key == recent else item.origin
+            tag = item.origin
+            if item.origin == "Project" and item.mine:
+                tag += " · By you"
+            if key == recent and not saved:
+                tag += " · Recently used"
             st.caption(f"{tag} · {steps} {'step' if steps == 1 else 'steps'} · {item.level}")
             show_diagram(item.graph)
             if item.description:
@@ -171,9 +192,17 @@ def gallery(prefix, owner_id, project_id, preset):
             sources = " + ".join(n["data"]["label"] for n in item.sources)
             st.caption("Inputs · " + sources)
             with st.container(horizontal=True, vertical_alignment="center"):
-                use_key = prefix + "-use-saved-template-" + key if project else base + "-use-" + key
+                use_key = prefix + "-use-saved-template-" + key if scoped else base + "-use-" + key
                 if st.button("Use template", key=use_key, icon=":material/arrow_forward:"):
                     return "use", item
+                if scoped or (item.origin == "Lab" and key not in graphs.SHARED_TEMPLATE_STARTERS and not item.group):
+                    if st.button("Copy or share…", key=base + "-copy-" + key, icon=":material/content_copy:",
+                                 type="tertiary", help="Save a separate copy and choose who can use it"):
+                        return "copy", item
+                    if item.mine or (item.origin == "Lab" and can_edit_templates):
+                        if st.button("Remove…", key=base + "-remove-" + key, type="tertiary",
+                                     icon=":material/delete:", help="Remove this template from the gallery"):
+                            return "remove", item
                 if item.group and len(routes) > 1:
                     with st.popover(f"{len(routes)} methods", icon=":material/account_tree:"):
                         for group in dict.fromkeys(route.group for route in routes):
@@ -183,3 +212,38 @@ def gallery(prefix, owner_id, project_id, preset):
                                     label = route.name if route.key != "protein_design" else "RFdiffusion3 · separate evaluation"
                                     if st.button(label, key=base + "-route-" + route.key, type="tertiary"):
                                         return "preview", route
+
+
+def confirm_removal(prefix, item, project_id, submit_api):
+    def close():
+        st.session_state.pop(prefix + "-template-removal", None)
+
+    @st.dialog("Remove template?", on_dismiss=close)
+    def dialog():
+        _remove_template(prefix, item, project_id, submit_api, close)
+
+    dialog()
+
+
+def _remove_template(prefix, item, project_id, submit_api, close):
+    st.text(item.name)
+    audience = {"Personal": "your personal gallery", "Project": "the project gallery for all members",
+                "Lab": "the lab gallery for all users"}[item.origin]
+    st.write(f"This removes the template from {audience}. Existing pipelines and results stay unchanged.")
+    remove, cancel = st.columns(2)
+    if cancel.button("Cancel", width="stretch", key=prefix + "-template-cancel-remove"):
+        close()
+        st.rerun()
+    if remove.button("Remove template", type="primary", width="stretch", key=prefix + "-template-confirm-remove"):
+        try:
+            submit_api("/api/v1/pipelines/template-library/remove", {
+                "scope": item.origin.lower(), "template_id": item.key, "expected_revision": item.revision,
+                **({"project_id": project_id} if item.origin == "Project" else {}),
+            })
+        except (ValueError, RuntimeError, OSError, LookupError) as exc:
+            st.error(str(exc))
+            return
+        close()
+        st.session_state[prefix + "-template-reset"] = True
+        st.session_state[prefix + "-library-notice"] = "Template removed. Existing pipelines are unchanged."
+        st.rerun()
