@@ -445,7 +445,10 @@ unchanged. A returning folder for a finished job appears under **Current** on th
 Administrators can open **Settings → Overview → Check queues** to distinguish
 waiting work, paused campaigns and running jobs by application. A missing
 workstation report leaves the totals incomplete. **Storage & synchronisation
-→ Catalog** shows saved statuses separately. The overview reuses workstation
+→ Catalog** shows saved statuses separately. Expand **Local records without
+a final status** to check how many also appear in shared history. **No match**
+means the shared catalog lacks the same workstation and run reference.
+**Unchecked** means Studio could not compare them. The overview reuses workstation
 checks for up to 15 seconds in the same session. **Refresh** requests new
 reports. Low space means at most 5% free or less than 20 GiB available.
 Locations can share a disk. Verify a separate backup before removing any files.

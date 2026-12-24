@@ -126,6 +126,30 @@ def test_shared_history_uses_my_results_categories_without_read_side_effects(fol
         assert db.execute("SELECT count(*) FROM records").fetchone()[0] == 2
 
 
+def test_local_status_matches_only_owning_node_and_never_creates_a_missing_index(folders):
+    home, saved = folders
+    run = index(saved)
+    root = run.parent.parent
+    catalog = job_catalog.catalog_path()
+    with sqlite3.connect(catalog) as db:
+        db.execute("UPDATE jobs SET status='running',hidden=1,owner_id=NULL")
+    cluster = config.home()
+    row, = storage.local_activity(catalog, root, cluster=cluster)
+    assert row["Shared record"] == "Unchecked" and row["Hidden"] == row["No owner ID"] == 1
+    assert not (cluster / "node-id").exists()
+    local = config.identity()
+    assert storage.local_activity(catalog, root, cluster=cluster) == [row]
+    assert not (cluster / "coordinator.sqlite3").exists()
+    store = Store()
+    job = dict(task_group=run.parent.name, run_id=run.name, status="running")
+    store.heartbeat(store.enroll("Other")["node_id"], {}, [job])
+    assert storage.local_activity(catalog, root, cluster=cluster) == [row | {"Shared record": "No match"}]
+    store.enroll("Local", local)
+    store.heartbeat(local, {}, [job])
+    assert storage.local_activity(catalog, root, cluster=cluster) == [row | {"Shared record": "Found"}]
+    assert storage.local_activity(catalog, home, cluster=cluster) == []
+
+
 def test_recorded_status_includes_hidden_and_separates_folder_state(folders):
     store = Store()
     node = store.enroll("Local")["node_id"]

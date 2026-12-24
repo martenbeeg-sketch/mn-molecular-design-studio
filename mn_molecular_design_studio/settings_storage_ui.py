@@ -152,6 +152,16 @@ def _catalog(settings, current):
     if not (total := roots.get(str(root), {}).get("records", 0)):
         st.caption("No indexed runs for the active folder.")
     else:
+        if roots[str(root)]["busy"]:
+            shared = current["mode"] in ("peer", "coordinator")
+            with st.expander("Local records without a final status"):
+                st.caption("The local index still lists these records as unfinished in the active Results folder. "
+                           "Check the scheduler for live work.")
+                rows = storage.local_activity(path, root, cluster=config.home() if shared else None)
+                st.dataframe(rows, hide_index=True, width="stretch")
+                if shared:
+                    st.caption("Found means the same workstation and run reference appear in shared history. "
+                               "Count that job only once. Unchecked means the comparison was unavailable.")
         st.caption("Check up to 200 indexed paths at a time for run folders and metadata. No reindexing or file changes.")
         offset = 0
         if total > 200:

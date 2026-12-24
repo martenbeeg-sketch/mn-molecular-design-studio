@@ -107,6 +107,36 @@ def check_runs(catalog, root, offset=0, limit=200):
     return len(rows), problems
 
 
+def local_activity(catalog, root, *, cluster=None):
+    """Compare local references with this node's shared index, without opening job folders."""
+    with _reader(catalog) as db:
+        match = "NULL"
+        params = []
+        if cluster is not None:
+            try:
+                # Reading a report must never enroll or create a node.
+                node = (cluster / "node-id").read_text().strip()
+                if node:
+                    uri = (cluster / "coordinator.sqlite3").as_uri() + "?mode=ro"
+                    db.execute("ATTACH DATABASE ? AS shared", (uri,))
+                    db.execute("SELECT node_id,local_ref FROM shared.jobs LIMIT 0")
+                    match = """EXISTS (SELECT 1 FROM shared.jobs s WHERE s.node_id=?
+                               AND s.local_ref=j.task_group || '/' || j.run_id)"""
+                    params.append(node)
+            except (OSError, sqlite3.Error, ValueError):
+                pass  # Still report local counts when the comparison is unavailable.
+        rows = db.execute(f"""
+            SELECT j.status, {match}, count(*), sum(j.hidden), sum(coalesce(j.owner_id,'')=''), max(j.created_at)
+            FROM jobs j JOIN storage_roots r ON r.id=j.storage_root_id
+            WHERE r.path=? AND j.status IN ('queued','running','starting','preparing','cancelling','paused')
+            GROUP BY 1,2 ORDER BY 1,2
+        """, (*params, str(root)))
+        return [{"Last status": state.title(), "Shared record": {1: "Found", 0: "No match"}.get(link, "Unchecked"),
+                 "Records": count, "Hidden": hidden, "No owner ID": unassigned,
+                 "Newest submission": str(newest or "")[:10] or "—"}
+                for state, link, count, hidden, unassigned, newest in rows]
+
+
 def recorded_activity(shared):
     """Count catalog labels, not live queue entries, without parsing result payloads."""
     with _reader(shared) as db:
