@@ -27,10 +27,13 @@ class Template:
         kinds = {node["data"]["kind"] for node in self.graph["nodes"]}
         if "md_source" in kinds or categories & {"Molecular dynamics", "Conformational sampling"}:
             topics.add("MD")
-        if "docked_pose_source" in kinds or categories & {"Docking", "Ligand generation", "Active learning", "Ligand library"}:
+        if kinds & {"docked_pose_source", "compound_set_input", "posebusters", "plip", "native_ligand_interactions"} or categories & {
+            "Docking", "Ligand generation", "Active learning", "Ligand library",
+        }:
             topics.add("Small molecules")
-        if self.group or categories & {"Design pipeline", "Design engine", "Structure prediction", "Sequence design",
-                                       "Antibody and peptide design"}:
+        if self.group or kinds & {"sequence_clustering", "foldseek", "structure_set_input"} or categories & {
+            "Design pipeline", "Design engine", "Structure prediction", "Sequence design", "Antibody and peptide design",
+        }:
             topics.add("Proteins")
         if not topics or categories & {"Analysis", "Antibody analysis"} or any(
             node["data"]["kind"] in {"md_source", "docked_pose_source", "run_source"} for node in self.sources

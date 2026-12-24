@@ -17,6 +17,7 @@ from mn_molecular_design_studio.binder_pipeline import (
     SEQUENCE_TARGET_STEPS, STRUCTURE_TARGET_INPUTS, TEMPLATE_IDR_STEPS, sequence_template_parameters,
 )
 from mn_molecular_design_studio.runtime import app_home
+from mn_molecular_design_studio.pipeline_recipes import RECIPES
 from mn_molecular_design_studio.rfd4_proteina_input import (
     CUDA_FOLDING_LABEL, CUDA_FOLDING_WORKFLOW, CUDA_LABEL, CUDA_TASKS_EXCLUDED, CUDA_WORKFLOW,
     DESIGN_COUNT_DEFAULT, DESIGN_COUNT_MAX, DESIGN_CPU_DEFAULT, GENERATION_ONLY_LABEL, GENERATION_ONLY_WORKFLOW,
@@ -3469,6 +3470,7 @@ SHARED_TEMPLATE_STARTERS = {
     "docked_pose_shortlist": ("Docked poses to MD shortlist", "Refine and compare saved docking poses, then review a shortlist for MD."),
     "md_analysis": ("Analyze an MD run", "Open a saved production segment and summarize its trajectory."),
     "opengbsa_analysis": ("OpenGBSA", "Estimate binding enthalpy from a saved MD production segment."),
+    **{key: (recipe.name, recipe.description) for key, recipe in RECIPES.items()},
 }
 
 PROTEIN_DESIGN_STARTING_POINTS = (
@@ -3621,7 +3623,10 @@ def get_shared_pipeline_template(template_id: str) -> dict:
         else:
             raise LookupError("Shared pipeline template not found.") from None
         graph_id = hashlib.sha256(template_id.encode("utf-8")).hexdigest()[:32]
-        starter = _protein_design_starter(template_id) if points else new_graph(template_id)
+        if template_id in RECIPES:
+            starter = RECIPES[template_id].build()
+        else:
+            starter = _protein_design_starter(template_id) if points else new_graph(template_id)
         graph = clean_graph({**starter, "id": graph_id, "name": name})
         _stable_starter_ids(graph)
         record = {"id": template_id, "name": name, "description": description,
@@ -3658,7 +3663,7 @@ _TEMPLATE_INPUT_FIELDS = {
     "ori_token", "ligands", "ligand_formal_charges_json", "trim_ranges_json", "bias_by_res_json",
     "input_files", "avoid_structures", "also_bind_structures", "grouped_inputs", "source_job_reference",
     "md_selections", "compound_name", "design_yaml", "target_msa_a3m", "rna_secondary_structure",
-    "pharmacophore_query", "binder_template", "contacts", "bioemu2_contacts", "bioemu2_potentials",
+    "pharmacophore_query", "ligand_key", "binder_template", "contacts", "bioemu2_contacts", "bioemu2_potentials",
     "motif_atom_spec", "motif_contig", "scaffold_edits", "scaffold_name",
     "center_x", "center_y", "center_z", "size_x", "size_y", "size_z",
 }

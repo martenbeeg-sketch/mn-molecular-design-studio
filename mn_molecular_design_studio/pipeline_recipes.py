@@ -1,0 +1,169 @@
+"""Built-in gallery recipes. Build from the same blocks and ports as the canvas."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import partial
+
+
+@dataclass(frozen=True)
+class Recipe:
+    name: str
+    description: str
+    build: Callable[[], dict]
+
+
+# Graph construction is lazy. The registry is imported while pipeline_graph
+# is still defining its node catalog, and saved lab revisions take precedence.
+def _starter(route, method):
+    from .pipeline_graph import NODE_CATALOG
+    from .pipeline_starters import start_pipeline
+
+    return start_pipeline({"nodes": NODE_CATALOG}, route, method)
+
+
+def _place(graph, *rows):
+    """Keep shared inputs above the parallel methods and Results below all branches."""
+    width = max(map(len, rows))
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    for index, row in enumerate(rows):
+        for column, key in enumerate(row):
+            x = 56 + 350 * (column + (width - len(row)) / 2)
+            nodes[key]["position"] = {"x": x, "y": 45 + index * 235}
+    return graph
+
+
+def _collect(graph, outputs):
+    from .pipeline_blocks import add_block, connect_blocks
+
+    graph, results = add_block(graph, "results", source=outputs[0])
+    for key in outputs[1:]:
+        graph = connect_blocks(graph, key, "out", results, "in")
+    return graph, results
+
+
+def _from_source(source, *methods):
+    from .pipeline_blocks import add_block, blank_program
+
+    graph, root = add_block(blank_program(), source)
+    outputs = []
+    for kind, port in methods:
+        graph, method = add_block(graph, kind, source=root, target_port=port)
+        outputs.append(method)
+    graph, results = _collect(graph, outputs)
+    return _place(graph, [root], outputs, [results])
+
+
+def _compare_docking(*, cofold):
+    from .pipeline_blocks import add_block, blank_program, connect_blocks
+
+    graph, target = add_block(blank_program(), "target")
+    graph, compounds = add_block(graph, "compound_set_input")
+    methods = ["tile_docking_unidock_pro", "tile_docking_rosetta_ligand"]
+    if cofold:
+        # Keep the longer prediction branch in the middle, above Results.
+        methods.insert(1, "cofold_input")
+    branches = []
+    for kind in methods:
+        graph, key = add_block(graph, kind, source=target, target_port="target")
+        if kind == "cofold_input":
+            # Leaving explicit target sequences empty makes the adapter read
+            # the selected chains from the same connected structure.
+            graph["nodes"][-1]["data"]["params"]["task_type"] = "protein_ligand"
+        graph = connect_blocks(graph, compounds, "out", key, "compounds")
+        branches.append(key)
+    outputs = branches.copy()
+    if cofold:
+        graph, outputs[1] = add_block(graph, "af3", source=branches[1])
+    graph, results = _collect(graph, outputs)
+    rows = [[target, compounds], branches]
+    if cofold:
+        rows.append([outputs[1]])
+    return _place(graph, *rows, [results])
+
+
+def _compare_folds():
+    from .pipeline_blocks import add_block, connect_blocks
+
+    graph = _starter("sequence", "prediction_esmfold")
+    ids = {node["data"]["kind"]: node["id"] for node in graph["nodes"]}
+    graph, second = add_block(graph, "af3", source=ids["cofold_input"])
+    graph = connect_blocks(graph, second, "out", ids["results"], "in")
+    return _place(graph, [ids["sequence_set_input"]], [ids["cofold_input"]],
+                  [ids["prediction_esmfold"], second], [ids["results"]])
+
+
+def _gromacs():
+    from .pipeline_blocks import add_block, blank_program, connect_blocks
+
+    graph, prepare = add_block(blank_program(), "tile_complex_prepare")
+    graph, ligand = add_block(graph, "ligand_sdf_input")
+    graph, simulate = add_block(graph, "tile_md_gromacs", source=prepare, target_port="complex")
+    graph = connect_blocks(graph, ligand, "out", simulate, "ligand")
+    graph, results = _collect(graph, [simulate])
+    return _place(graph, [prepare, ligand], [simulate], [results])
+
+
+RECIPES = {
+    "dock_compounds": Recipe(
+        "Dock a compound collection",
+        "Choose a receptor and compounds from Datasets, then set the RosettaLigand docking box.",
+        partial(_starter, "docking", "tile_docking_rosetta_ligand"),
+    ),
+    "compare_docking": Recipe(
+        "Compare two docking engines",
+        "Send the same receptor and compounds to Uni-Dock Pro and RosettaLigand. Review each docking box.",
+        partial(_compare_docking, cofold=False),
+    ),
+    "compare_docking_cofolding": Recipe(
+        "Compare docking and cofolding",
+        "Add AlphaFold3 to Uni-Dock Pro and RosettaLigand. All three use the same compounds. "
+        "AlphaFold3 reads the sequence from the selected receptor chains.",
+        partial(_compare_docking, cofold=True),
+    ),
+    "sequence_compound_pairs": Recipe(
+        "Predict sequence–compound pairs",
+        "Use Boltz-2 for every combination of selected protein sequences and compounds.",
+        partial(_starter, "pairs", "boltz2"),
+    ),
+    "check_saved_poses": Recipe(
+        "Check saved docking poses",
+        "Select poses from My Results. Run PoseBusters geometry checks and PLIP interaction analysis in parallel.",
+        partial(_from_source, "run_source", ("posebusters", "in"), ("plip", "in")),
+    ),
+    "compare_sequence_folds": Recipe(
+        "Compare protein predictions",
+        "Send one sequence collection to ESMFold and AlphaFold3 and review both sets of structures in Results.",
+        _compare_folds,
+    ),
+    "predict_protein_partners": Recipe(
+        "Predict protein complexes",
+        "Pair a target PDB with partner sequences from Datasets for AlphaFold2 Initial Guess.",
+        partial(_starter, "partner", "af2"),
+    ),
+    "relax_structures": Recipe(
+        "Relax a structure collection",
+        "Use TMol to relax each selected structure. Review the method and settings before running.",
+        partial(_starter, "structures", "tile_tmol"),
+    ),
+    "cluster_structures": Recipe(
+        "Cluster structures with Foldseek",
+        "Group saved proteins by structural similarity. Choose the structure version for each protein.",
+        partial(_from_source, "molecule_source", ("foldseek", "in")),
+    ),
+    "cluster_sequences": Recipe(
+        "Cluster protein sequences",
+        "Group saved proteins by sequence similarity. Review the clustering threshold in the analysis step.",
+        partial(_from_source, "molecule_source", ("sequence_clustering", "in")),
+    ),
+    "gromacs_simulation": Recipe(
+        "GROMACS simulation",
+        "Prepare a complex, choose its matching ligand SDF and review GROMACS settings.",
+        _gromacs,
+    ),
+    "md_segment_review": Recipe(
+        "Analyze a trajectory and estimate binding enthalpy",
+        "Choose one saved production segment for both MD Analysis and OpenGBSA. Both use the same topology.",
+        partial(_from_source, "md_source", ("md_analysis", "in"), ("tile_opengbsa", "trajectory")),
+    ),
+}
