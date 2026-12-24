@@ -4,6 +4,7 @@ import {ReactFlow, ReactFlowProvider, Background, BaseEdge, ConnectionLineType, 
 import {frameBounds, originalConnection, projectGroups, pruneGroups} from './canvasGroups.js';
 import {acceptsTarget, canCopySteps, taskProblem, compatibleSources, connectionProblem, arrangeNodes, cardsOverlap, downwardWire, fitsCanvas, guidedHint, missingInputs, overviewLines, pendingSteps, stepContext, nextStepPosition, nodeSize, pasteOffset, uid, wireActionAnchor} from './canvasTools.js';
 import {companionInputs, planAddition} from './guidedSteps.js';
+import {cardStatus, socketLabel, wireTracks} from './canvasTools.js';
 import {canvasRecord, readRecovery, writeRecovery} from './draftRecovery.js';
 import {visibleDecisions} from './outcomeFlow.js';
 import {OutcomeCanvas} from './outcomeCanvas.jsx';
@@ -46,7 +47,7 @@ function SocketList({ports, side, counts, onBranch}) {
           className="typed-socket" title={port.label + (types.length ? ' · ' + types.join(', ') : '')}/>
         <span className="node-socket-text">
           <strong title={[port.label, ...types, detail].filter(Boolean).join(' · ')}>
-            {port.label}{count > 1 && ' · ' + count}
+            {socketLabel(port.label, ports.length)}{count > 1 && ' · ' + count}
           </strong>
         </span>
         {!input && onBranch && <button className="socket-branch nodrag nopan" type="button" title={'Add step after ' + port.label}
@@ -83,7 +84,7 @@ const StudioNode=memo(({id,data,selected})=>{
       {!!facts.counts.length && <div className="planned-counts">{facts.counts.join(' · ')}</div>}
     </div>}
     <div className="card-status">
-      {status && <span className="step-readiness" data-status={status}>{status}</span>}
+      {status && <span className="step-readiness" data-status={status}>{cardStatus(data)}</span>}
       {data.status&&<span className={'node-status '+data.status}>{statusLabels[data.status]||data.status}</span>}
     </div>
     {data.batching?.map(detail=><div key={detail} className="node-summary">{detail}</div>)}
@@ -99,15 +100,20 @@ const nodeTypes={studio:StudioNode, collapsedGroup:CollapsedGroup, frame:Frame};
 
 function PipelineWire({id, data, selected, label, style, interactionWidth, ...geometry}) {
   const obstacles = data.boxes.filter(box => box.id !== geometry.source && box.id !== geometry.target);
-  const [path, x, y] = downwardWire(geometry, obstacles) ?? getSmoothStepPath({...geometry, borderRadius: 0});
+  const [path, x, y] = downwardWire(geometry, obstacles, data.track?.fraction) ?? getSmoothStepPath({...geometry, borderRadius: 0});
   const scale = useStore(state=>Math.max(1,Math.min(2.6,1/state.transform[2])));
-  const action = data.disconnect && wireActionAnchor(path);
+  const action = data.disconnect && wireActionAnchor(path, data.track);
+  const color = data.track?.lane != null && !selected && !style?.stroke
+    ? 'var(--wire-' + data.track.lane % 4 + ')' : undefined;
   const nearLabel = action && Math.abs(action.x - x) < 40 && Math.abs(action.y - y) < 16;
   return <>
     <BaseEdge id={id} path={path} label={label} labelX={x} labelY={y - (nearLabel ? 18 : 0)}
-      style={style} interactionWidth={interactionWidth}/>
+      style={color ? {...style, stroke:color} : style} interactionWidth={interactionWidth}/>
     {action && <EdgeLabelRenderer>
-      <button type="button" className="wire-disconnect nodrag nopan" data-selected={Boolean(selected)}
+      <button type="button" className="wire-disconnect nodrag nopan" data-selected={Boolean(selected || data.traced)}
+        data-dimmed={Boolean(style?.opacity < 1)}
+        onMouseEnter={()=>data.trace(id)} onMouseLeave={()=>data.trace(null)}
+        onFocus={()=>data.trace(id)} onBlur={()=>data.trace(null)}
         aria-label={data.removeLabel} title={data.removeLabel}
         style={{transform: `translate(-50%, -50%) translate(${action.x}px, ${action.y}px) scale(${scale})`}}
         onClick={event=>{event.stopPropagation();data.disconnect(id);}}><span aria-hidden="true">×</span></button>
@@ -190,6 +196,7 @@ function Editor({args}){
   // A saved overview should fill the current canvas. Preserve closer, intentional views.
   const fitOverview=!args.restore_viewport || initial.viewport?.zoom<.54;
   const [nodes,setNodes]=useState(initial.nodes),[edges,setEdges]=useState(initial.edges);
+  const [hoverWire, setHoverWire] = useState(null);
   const [groups,setGroups]=useState(initial.layout_groups || []);
   const [decisions,setDecisions]=useState(false);
   const [schemaOpen,setSchemaOpen]=useState(false);
@@ -626,15 +633,24 @@ function Editor({args}){
   }
   const usedStages = new Set(nodes.filter(node=>catalog[node.data.kind].screening_stage).map(node=>node.data.kind));
   const inspected=panel==='connections' && !canvasOnly && nodes.find(node=>node.id===selection);
-  const context=inspected ? stepContext(inspected.id,edges) : null;
+  const traced = hoverWire && edges.find(edge=>edge.id===hoverWire);
+  const context=traced ? {neighbors:new Set([traced.source,traced.target]),wires:new Set([traced.id])}
+    : inspected ? stepContext(inspected.id,edges) : null;
   const labels=new Map(nodes.map(node=>[node.id,node.data.label]));
+  const kindById = new Map(nodes.map(node => [node.id, node.data.kind]));
+  const endpoints = edge => {
+    const port = portsFor(catalog[kindById.get(edge.target)], 'inputs')
+      .find(port=>port.id===(edge.targetHandle||'in'));
+    return labels.get(edge.source)+' → '+labels.get(edge.target)+(port?' · '+port.label:'');
+  };
   const displayEdges=edges.map(edge => {
     const linked=context?.wires.has(edge.id);
-    const style=edge.loop_back ? {stroke:'#ab641f',strokeWidth:2.5,strokeDasharray:'6 4'} : {};
+    const style=edge.loop_back ? {stroke:'#ab641f',strokeWidth:2.5,strokeDasharray:'6 4'} : {strokeWidth:1.75};
     if(linked)Object.assign(style,{stroke:'var(--studio-accent)',strokeWidth:3.5});
     else if(context&&!edge.selected)style.opacity=.27;
     const removeLabel='Remove connection from '+labels.get(edge.source)+' to '+labels.get(edge.target);
-    return {...edge,style,data:{removeLabel},...(edge.loop_back?{label:'Next round'}:{})};
+    return {...edge,style,zIndex:linked?1:0,data:{removeLabel, trace:setHoverWire, traced:traced?.id===edge.id},
+      ...(edge.loop_back?{label:'Next round'}:{})};
   });
   const inputCounts = Object.create(null), outputCounts = Object.create(null);
   for (const edge of edges) {
@@ -644,7 +660,6 @@ function Editor({args}){
     input[targetPort] = (input[targetPort] || 0) + 1;
     output[sourcePort] = (output[sourcePort] || 0) + 1;
   }
-  const kindById = new Map(nodes.map(node => [node.id, node.data.kind]));
   const parentsById = new Map();
   for (const edge of edges) {
     if (!parentsById.has(edge.target)) parentsById.set(edge.target, []);
@@ -676,6 +691,7 @@ function Editor({args}){
       onBranch:readOnly?undefined:port=>openBranch(n.id,port)}};
   });
   const projection=projectGroups(displayNodes,displayEdges,edges,groups,catalog);
+  const tracks = wireTracks(projection.nodes, projection.edges);
   const wireObstacles = projection.nodes.filter(node => node.type !== 'frame').map(node => {
     const {x, y} = node.position;
     const {width, height} = nodeSize(node);
@@ -754,9 +770,11 @@ function Editor({args}){
   },[args.locate_step,initialized]);
   const disconnect=id=>{
     if(readOnly)return;
+    setHoverWire(null);
     pushHistory();
+    const edge = edges.find(edge=>edge.id===id);
     setEdges(prev=>prev.filter(edge=>edge.id!==id));
-    setNotice({message:'Connection removed.',undo:true});
+    setNotice({message:edge ? 'Disconnected ' + endpoints(edge) : 'Connection removed.',undo:true});
   };
   // The inspector changes the available width after the click. Only move
   // the canvas when the selected step would fall outside the new bounds.
@@ -982,7 +1000,9 @@ function Editor({args}){
           draggedTool.current=null;
         }}>
         <ReactFlow nodes={readOnly?projection.nodes.map(node=>({...node,draggable:false})):projection.nodes}
-          edges={projection.edges.map(edge => ({...edge, data: {...edge.data, boxes: wireObstacles, disconnect: readOnly ? undefined : disconnect}}))}
+          edges={projection.edges.map(edge => ({...edge, data: {...edge.data, boxes: wireObstacles,
+            track:tracks.get(edge.id), disconnect: readOnly ? undefined : disconnect}}))}
+          onEdgeMouseEnter={(_,edge)=>setHoverWire(edge.id)} onEdgeMouseLeave={()=>setHoverWire(null)}
           nodeTypes={nodeTypes} edgeTypes={edgeTypes} nodesConnectable={manualWiring}
           onNodesChange={changeCanvasNodes}
           onBeforeDelete={async ({nodes:removed,edges:wires})=>{
@@ -1080,7 +1100,8 @@ function Editor({args}){
     </div>
     <footer className="canvas-footer">
       <span>{nodes.length} {nodes.length===1?'step':'steps'} · {edges.length} {edges.length===1?'connection':'connections'}</span>
-      {!readOnly && selectionMembers.length>1
+      {traced ? <span className="trace-label" title={endpoints(traced)}>{endpoints(traced)}</span>
+        : !readOnly && selectionMembers.length>1
         ? <button className="footer-action" onClick={groupSelection}>Group {selectionMembers.length} selected steps</button>
         : !readOnly && initialized && !inspected && !palette && cardsOverlap(projection.nodes)
         ? <button className="footer-action" onClick={layout}

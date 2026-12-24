@@ -289,3 +289,43 @@ test('the next step opens the source port, never the settings of a valid input',
   assert.deepEqual([action.action,action.id,action.port],['append','a','target']);
   assert.equal(guidedHint(nodes,[],new Map([['a',['Check settings']]]),[],false,next).action,'configure');
 });
+
+import {wireTracks, cardStatus, socketLabel} from '../src/canvasTools.js';
+const placed = (id, x, y) => ({id,position:{x,y}});
+
+test('parallel outputs get independent tracks and branch removal stays near the inlet', () => {
+  const sources = [placed('a',100,0), placed('b',450,0)];
+  const targets = [placed('p',0,200), placed('q',350,200), placed('r',700,200)];
+  const edges = sources.flatMap(({id}) => targets.map(t => ({id:id+t.id,source:id,target:t.id,targetHandle:id})));
+  const tracks = wireTracks([...sources,...targets], edges);
+  assert.equal(tracks.size, 6);
+  assert.equal(tracks.get('ap').fraction, tracks.get('ar').fraction);
+  assert.ok(tracks.get('ap').fraction < tracks.get('bp').fraction);
+  const anchors = edges.map(edge => {
+    const track = tracks.get(edge.id);
+    const targetX = targets.find(t => t.id === edge.target).position.x + (edge.source === 'a' ? 65 : 195);
+    const [path] = downwardWire({sourceX:edge.source === 'a' ? 235 : 585, sourceY:140, targetX, targetY:200}, [], track.fraction);
+    const anchor = wireActionAnchor(path,track);
+    assert.ok(Math.abs(anchor.x - targetX) <= 28);
+    return anchor;
+  });
+  for (const [i,a] of anchors.entries()) for (const b of anchors.slice(i+1)) {
+    assert.ok(Math.hypot(a.x-b.x,a.y-b.y)>32);
+  }
+  assert.equal(wireTracks(sources, [{id:'loop',source:'a',target:'b',loop_back:true}]).size, 0);
+});
+
+test('result links use their independent long runs and do not stack remove controls', () => {
+  const edges = ['a','b'].map(source => ({source, target:'r', id:source+'r'}));
+  const tracks = wireTracks([placed('a',0,0),placed('b',300,0),placed('r',300,300)], edges);
+  assert.deepEqual(wireActionAnchor('M10 15L10 35L20 35L20 275L310 275L310 295',tracks.get('ar')), {x:20,y:155});
+  assert.deepEqual(wireActionAnchor('M310 245L310 295',tracks.get('br')), {x:310,y:270});
+});
+
+test('short prompts preserve server status and distinguish multiple molecular inputs', () => {
+  assert.equal(cardStatus({readiness:{status:'Needs attention',issues:['Set the docking box center for X.']}}),'Set docking box');
+  assert.equal(cardStatus({readiness:{status:'Invalid',issues:['Unknown value']}}),'Invalid');
+  assert.equal(cardStatus({readiness:{status:'Ready',issues:[]}}),'Ready');
+  assert.equal(socketLabel('Target structure',2), 'Target structure');
+  assert.notEqual(socketLabel('Target structure',4),socketLabel('Target sequences',4));
+});

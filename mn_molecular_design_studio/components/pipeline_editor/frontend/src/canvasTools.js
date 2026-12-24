@@ -100,7 +100,38 @@ export function nextStepPosition(source, nodes, upstream = false) {
   return freePosition({x: origin, y}, nodes);
 }
 
-export function downwardWire({sourceX, sourceY, targetX, targetY}, obstacles) {
+// A row can have several shared outputs. Keep branches of each output
+// together, but give separate outputs their own horizontal tracks.
+export function wireTracks(nodes, edges) {
+  const positions = new Map(nodes.map(node => [node.id, node.position]));
+  const rows = new Map(), incoming = new Map(), outgoing = new Map(), tracks = new Map();
+  for (const edge of edges) {
+    const from = positions.get(edge.source), to = positions.get(edge.target);
+    if (!from || !to || edge.loop_back || from.y >= to.y) continue;
+    const row = from.y + '/' + to.y;
+    const source = edge.source + '/' + (edge.sourceHandle || 'out');
+    const target = edge.target + '/' + (edge.targetHandle || 'in');
+    if (!rows.has(row)) rows.set(row, new Map());
+    const outputs = rows.get(row);
+    if (!outputs.has(source)) outputs.set(source, {x:from.x, wires:[]});
+    outputs.get(source).wires.push({id:edge.id, source, target});
+    outgoing.set(source, (outgoing.get(source) || 0) + 1);
+    incoming.set(target, (incoming.get(target) || 0) + 1);
+  }
+  for (const row of rows.values()) {
+    const outputs = [...row.values()].sort((a,b) => a.x - b.x);
+    outputs.forEach(({wires}, index) => {
+      const fraction = outputs.length === 1 ? .5 : .28 + .44 * index / (outputs.length - 1);
+      for (const {id, source, target} of wires) {
+        tracks.set(id, {fraction, lane: outputs.length > 1 ? index : null,
+          fanOut: outgoing.get(source) > 1, fanIn: incoming.get(target) > 1});
+      }
+    });
+  }
+  return tracks;
+}
+
+export function downwardWire({sourceX, sourceY, targetX, targetY}, obstacles, fraction = .5) {
   if (targetY <= sourceY) return null;
   const crosses = ([x, y], [nextX, nextY], box) => (
     Math.min(x, nextX) < box.right && Math.max(x, nextX) > box.left &&
@@ -111,7 +142,7 @@ export function downwardWire({sourceX, sourceY, targetX, targetY}, obstacles) {
   const path = points => points.map(([x, y], index) => `${index ? 'L' : 'M'}${x} ${y}`).join('');
 
   const source = [sourceX, sourceY], target = [targetX, targetY];
-  const middleY = (sourceY + targetY) / 2;
+  const middleY = sourceY + (targetY - sourceY) * fraction;
   const direct = [source, [sourceX, middleY], [targetX, middleY], target];
   if (clear(direct)) return [path(direct), (sourceX + targetX) / 2, middleY];
 
@@ -127,7 +158,7 @@ export function downwardWire({sourceX, sourceY, targetX, targetY}, obstacles) {
   return null;
 }
 
-export function wireActionAnchor(path) {
+export function wireActionAnchor(path, track) {
   // React Flow's square step path can include zero-radius Q commands at bends.
   const points = Array.from(path.matchAll(/[MLQ]([^MLQ]+)/g), ([, coordinates]) =>
     coordinates.trim().split(/[\s,]+/).slice(-2).map(Number));
@@ -148,8 +179,18 @@ export function wireActionAnchor(path) {
       segments.push({x, y, endX, endY, length, direction, horizontal: dy === 0});
     }
   }
-  // A horizontal run keeps the control clear of the shared stems at ports.
+  // For a shared destination, put the action on the independent vertical
+  // run rather than the shared approach to the port.
+  if (track?.fanIn) {
+    const stem = segments.filter(s => !s.horizontal && s.length >= 46)
+      .sort((a, b) => b.length - a.length)[0];
+    if (stem) return {x:stem.x, y:(stem.y + stem.endY) / 2};
+  }
   const bridges = segments.filter(segment => segment.horizontal && segment.length >= 24);
+  if (track?.fanOut && bridges.length) {
+    const branch = bridges.at(-1);
+    return {x:branch.endX + Math.sign(branch.x - branch.endX) * Math.min(28, branch.length / 2), y:branch.y};
+  }
   const best = (bridges.length ? bridges : segments).reduce((longest, segment) =>
     !longest || segment.length > longest.length ? segment : longest, null);
   return best && {x: (best.x + best.endX) / 2, y: (best.y + best.endY) / 2};
@@ -191,11 +232,30 @@ export function stepContext(id, edges) {
   return {neighbors, wires};
 }
 
+export function cardStatus({kind, readiness}) {
+  const issue = readiness?.issues?.[0] || '';
+  if (!['Invalid','Needs attention'].includes(readiness?.status)) return readiness?.status;
+  if (issue.startsWith('Set the docking box center')) return 'Set docking box';
+  if (issue.startsWith('Load a target structure')) return 'Choose structure';
+  if (issue.startsWith('Choose an available compound set')) return 'Choose compounds';
+  if (issue.startsWith('Choose a completed MD job')) return 'Choose MD results';
+  if (issue.startsWith('Select a Run output')) return 'Choose results';
+  if (issue.startsWith('Select molecules in Database')) return 'Choose proteins';
+  if (kind === 'sequence_set_input' && issue.includes('empty sequence')) return 'Choose sequences';
+  return readiness.status;
+}
+
+export function socketLabel(label, number) {
+  if (number < 3) return label;
+  return ({'Target structure':'Structure', 'Target sequences':'Target seq.', 'Partner sequences':'Partners',
+           'Compound set':'Compounds', 'Reference ligand (SDF)':'Ligand SDF'})[label] || label;
+}
+
 // Two short lines remain readable in a fitted overview. Keep requests distinct from results.
 export function overviewLines({facts, batching, readiness, count, kind}) {
   const status = readiness?.status;
   if (status === 'Disabled' || status === 'Reusing results') return [status];
-  if (status === 'Invalid' || status === 'Needs attention') return [status];
+  if (status === 'Invalid' || status === 'Needs attention') return [cardStatus({kind, readiness})];
   const {counts = [], settings = []} = facts || {};
   const input = counts[0]?.replace(/sequence–compound pair(s?)/, 'pair$1');
   const batch = batching?.find(text => text.includes('per scheduler batch')) || batching?.[0];
