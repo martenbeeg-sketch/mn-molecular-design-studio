@@ -3679,28 +3679,40 @@ _TEMPLATE_INPUT_FIELDS = {
     "campaign_name", "library_name", "job_name", "compound_id", "candidate_ids", "chain_id",
     "ligand_value", "ligand_ccd_overrides", "receptor_selection", "contact_residue", "contact_atom",
     "preparation_recipe", "residue_mapping", "redesign_residues", "fixed_atoms", "uniprot",
-    "pharmacophore_json", "pharmacophore_posp", "json_config", "yaml_protocol", "accept_alphafold3_terms",
+    "pharmacophore_json", "pharmacophore_posp", "json_config", "accept_alphafold3_terms", "import_to_database",
     "center_x", "center_y", "center_z", "size_x", "size_y", "size_z",
 }
 
 
-def _template_settings(value, *, fields=()):
+def _template_settings(value, *, fields=(), workflow_fields=()):
     from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import is_user_input_path_key
 
     if isinstance(value, dict):
-        # Path detection also matches names such as "target_use_msa" and
-        # "policy_profile". Keep typed method options from the node schema.
-        options = {f["name"] for f in fields if f["type"] in ("select", "boolean", "number")}
-        return {
-            key: _template_settings(child) for key, child in value.items()
-            if key not in _TEMPLATE_INPUT_FIELDS and (key in options or not is_user_input_path_key(key))
-            # Sequence sources store FASTA text. Design steps use the same
-            # key for the number of sequences to produce.
-            and not (key == "sequences" and not isinstance(child, int))
-            and not key.endswith(("_project_id", "_job_id", "_run_id", "_uri", "_paths", "_sequence",
-                                  "_chain", "_chains", "_chain_id", "_dataset_id", "_dataset_ids",
-                                  "_structure_id", "_structure_ids", "_molecule_id", "_molecule_ids"))
-        }
+        # A switch such as pack_side_chains isn't a chain selection. Only trust
+        # scalar options at their declared level, never arbitrary override JSON.
+        types = {f["name"]: f["type"] for f in fields}
+        portable = {}
+        for key, child in value.items():
+            if key in _TEMPLATE_INPUT_FIELDS:
+                continue
+            kind = types.get(key)
+            if key == "yaml_protocol":
+                if kind in {"select", "str"} and child in _BOLTZGEN_PROTOCOLS:
+                    portable[key] = child
+                continue
+            if kind in {"select", "boolean", "number"} or (
+                    kind == "bool" and type(child) is bool or kind == "int" and type(child) is int
+                    or kind == "float" and type(child) in (float, int) and math.isfinite(child)):
+                portable[key] = child
+                continue
+            if (is_user_input_path_key(key) or key == "sequences"
+                    or key.endswith(("_project_id", "_job_id", "_run_id", "_uri", "_paths", "_sequence",
+                                     "_chain", "_chains", "_chain_id", "_dataset_id", "_dataset_ids",
+                                     "_structure_id", "_structure_ids", "_molecule_id", "_molecule_ids"))):
+                continue
+            nested = workflow_fields if key == "workflow_parameters" else ()
+            portable[key] = _template_settings(child, fields=nested)
+        return portable
     if isinstance(value, list):
         return [_template_settings(child) for child in value]
     return value
@@ -3723,7 +3735,9 @@ def _portable_template_graph(graph):
         if data.pop("retained_run_dir", ""):
             data["enabled"] = True
         data.pop("interface_overrides", None)
-        params = _template_settings(data["params"], fields=NODE_CATALOG[data["kind"]]["fields"])
+        tile = tile_workflows.TILES.get(data["kind"])
+        params = _template_settings(data["params"], fields=NODE_CATALOG[data["kind"]]["fields"],
+                                    workflow_fields=tile_workflows.parameter_descriptors(tile.workflow) if tile else ())
         for key in ("engine_overrides_json", "options_json"):
             if params.get(key):
                 settings = json.loads(params[key])

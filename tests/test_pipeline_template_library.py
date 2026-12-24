@@ -12,6 +12,52 @@ BASE = "/api/v1/pipelines/template-library"
 SHARED = "/api/v1/pipelines/shared-templates"
 
 
+@pytest.mark.parametrize("kind,field", [
+    ("foundry_mpnn", "pack_side_chains"), ("ligandmpnn", "pack_side_chains"),
+    ("boltzgen", "yaml_protocol"), ("boltzgen_generator", "yaml_protocol"),
+    ("tile_design_boltzgen_mimosa", "yaml_protocol"), ("tile_design_boltzgen_tasks", "yaml_protocol"),
+    ("tile_detection_scannet", "use_msa"), ("tile_bioemu2_cuda", "use_cached_msa"),
+    ("tile_design_bindcraft", "max_trajectories"), ("tile_design_freebindcraft", "max_trajectories"),
+    ("tile_design_rfantibody", "save_trajectories"), ("tile_design_rfantibody_mimosa", "save_trajectories"),
+    ("tile_library_centroids", "source_sample_size"), ("tile_library_centroids", "target_reduction_factor"),
+])
+def test_method_settings_survive_template_round_trip(kind, field, monkeypatch, tmp_path):
+    from mn_molecular_design_studio import pipeline_blocks as blocks, pipeline_tile_workflows as tiles
+
+    monkeypatch.setattr(graphs, "app_home", lambda: tmp_path)
+    graph, _ = blocks.add_block(blocks.blank_program(), kind)
+    tile = tiles.TILES.get(kind)
+    fields = tiles.parameter_descriptors(tile.workflow) if tile else graphs.NODE_CATALOG[kind]["fields"]
+    default = next(f["default"] for f in fields if f["name"] == field)
+    value = (graphs._BOLTZGEN_PROTOCOLS[1] if field == "yaml_protocol"
+             else not default if type(default) is bool else default + 1)
+
+    def settings(draft):
+        params = draft["nodes"][0]["data"]["params"]
+        return params["workflow_parameters"] if tile else params
+
+    settings(graph)[field] = value
+    actor = {"id": "test-owner"}
+    original = copy.deepcopy(graph)
+    saved = library.save(actor, scope="personal", name="Example", graph=graph)
+    assert settings(library.use(actor, "personal", saved["id"]))[field] == value
+    shared = graphs.save_shared_pipeline_template(graph, name="Lab example")
+    assert settings(graphs.use_shared_pipeline_template(shared["id"]))[field] == value
+    assert graph == original
+
+
+def test_typed_method_exceptions_never_exempt_selections_or_private_payloads():
+    fields = [{"name": "workflow_parameters", "type": "object"}]
+    workflow = [{"name": k, "type": t} for k, t in (
+        ("use_msa", "bool"), ("yaml_protocol", "str"), ("center_x", "float"),
+        ("import_to_database", "bool"), ("accept_alphafold3_terms", "bool"))]
+    params = {"workflow_parameters": {"use_msa": "/private/file", "yaml_protocol": "private",
+              "center_x": 123, "import_to_database": True, "accept_alphafold3_terms": True,
+              "options": {"pack_side_chains": "private", "yaml_protocol": "private"}}}
+    assert graphs._template_settings(params, fields=fields, workflow_fields=workflow) == {
+        "workflow_parameters": {"options": {}}}
+
+
 def source():
     graph = graphs.use_shared_pipeline_template("sequence_compound_pairs")
     graph["name"] = "PRIVATE source"
