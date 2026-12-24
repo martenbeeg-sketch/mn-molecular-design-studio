@@ -1,7 +1,7 @@
 """Read-only summaries of the inputs selected for a pipeline run."""
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -71,9 +71,24 @@ class PipelineReview:
         return self.plan is not None and not self.issues
 
 
+def step_labels(graph):
+    """Keep repeated steps numbered as on the canvas even if the run order differs."""
+    counts = Counter(node["data"]["label"] for node in graph["nodes"])
+    if len(counts) == len(graph["nodes"]):
+        return {node["id"]: node["data"]["label"] for node in graph["nodes"]}
+    seen = Counter()
+    labels = {}
+    for node in graph["nodes"]:
+        label = node["data"]["label"]
+        seen[label] += 1
+        labels[node["id"]] = f"{label} · {seen[label]}" if counts[label] > 1 else label
+    return labels
+
+
 def _input_routes(graph, nodes):
     """Describe each port once, including configured fallbacks and disabled wires."""
     routes = {}
+    labels = step_labels(graph)
     for node_id, data in nodes.items():
         routes[node_id] = {
             port.get("id", "in"): {
@@ -90,7 +105,7 @@ def _input_routes(graph, nodes):
                        if p["id"] == edge.get("sourceHandle", "out")), None)
         if output:
             port["sources"].append({
-                "id": edge["source"], "label": upstream["label"], "output": output["label"],
+                "id": edge["source"], "label": labels[edge["source"]], "output": output["label"],
                 "handle": output["id"], "type": output["type"], "enabled": upstream.get("enabled", True),
                 "feedback": bool(edge.get("loop_back")),
             })

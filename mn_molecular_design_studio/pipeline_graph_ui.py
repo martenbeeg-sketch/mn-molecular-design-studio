@@ -2060,7 +2060,13 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
     with st.container(horizontal=True, vertical_alignment="center"):
         st.button("Back to canvas", icon=":material/arrow_back:", key=prefix + "-run-back",
                   on_click=st.session_state.update, args=({view_key: "editor"},))
+        st.subheader("Run setup", anchor=False, width="content")
         st.text(graph["name"])
+    if not project_id:
+        st.session_state["pipeline-setup-awaiting-project"] = graph["id"]
+        st.info("Choose a project above to continue with this draft. Selecting a project won’t start any jobs.")
+    if not execution_available:
+        st.info("Job submission is unavailable in this development preview.")
     save_error = st.session_state.get(prefix + "-save-error")
     if save_error and save_error[0] == graph["id"]:
         st.warning(f"Could not save this draft. Run setup shows your current edits. {save_error[1]}")
@@ -2076,13 +2082,13 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
     review = review_pipeline(graph)
     reuse_key = prefix + "-run-reuse-" + graph["id"]
     reuse = not screen and st.session_state.get(reuse_key, st.session_state.get(prefix + "-reuse", True))
-    reuse_summary = show_review(prefix, project_id, graph, review, _open_node_editor, reuse=reuse,
-                                owner_id=owner_id, search_jobs=search_jobs, basic=level == BASIC)
-    show_problems(prefix, review, graph, _open_node_editor, _locate_connections)
     conflict = st.session_state.get(prefix + "-draft-conflict") == graph["id"]
     if conflict:
         st.warning("This pipeline changed in another tab. Return to the canvas to open the latest version "
                    "or save your edits as a copy before running.")
+    show_problems(prefix, review, graph, _open_node_editor, _locate_connections)
+    reuse_summary = show_review(prefix, project_id, graph, review, _open_node_editor, reuse=reuse,
+                                owner_id=owner_id, search_jobs=search_jobs, basic=level == BASIC)
     with st.container(border=True):
         if execution_available and owner_id:
             show_workstations(prefix, owner_id)
@@ -2101,11 +2107,6 @@ def _render_pipeline_run_setup(prefix, project_id, graph, submit_api, execution_
             if saved_docking_input:
                 st.caption("The controller reads the saved docking poses on this workstation. "
                            "Studio assigns assessment batches automatically.")
-        if not project_id:
-            st.info("Choose a project to submit this run.")
-        if not execution_available:
-            st.info("Job submission is unavailable in this development preview.")
-
         request = {"project_id": project_id, "graph": graph, "reuse_completed": reuse, "gpu_device": "auto"}
         if saved_docking_input:
             request["execution"] = {"placement": "local"}
@@ -2307,14 +2308,16 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
     pending = st.session_state.get("pipeline-pending-draft")
     unassigned = "visual-pipeline-unassigned"
     setup_id = st.session_state.pop("pipeline-setup-awaiting-project", None) if project_id else None
+    setup_view = st.session_state.get(unassigned + "-view")
     if (not opened_template and project_id and not pending and not opening_link
-            and st.session_state.get(unassigned + "-view") == "template-setup"
+            and setup_view in {"template-setup", "run-setup"}
             and setup_id and st.session_state.get(unassigned + "-graph", {}).get("id") == setup_id):
         # A first project choice belongs to the in-progress setup. Never
         # transfer selected project inputs between two assigned projects.
         pending = st.session_state["pipeline-pending-draft"] = {
             "project_id": project_id, "graph": st.session_state[unassigned + "-graph"],
-            "template_setup": True, "from_unassigned": True,
+            "template_setup": setup_view == "template-setup", "from_unassigned": True,
+            "run_setup": setup_view == "run-setup", "reuse": st.session_state.get(unassigned + "-reuse", True),
             "template_key": st.session_state.get(unassigned + "-setup-template"),
             "restore": st.session_state.get(unassigned + "-restore-viewport", False),
         }
@@ -2344,10 +2347,13 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
             st.session_state[prefix + "-view"] = "template-setup"
             st.session_state[prefix + "-restore-viewport"] = pending["restore"]
             st.session_state[prefix + "-setup-template"] = pending.get("template_key")
-            if pending.get("from_unassigned"):
-                _close_node_editor(unassigned)
-                st.session_state.pop(unassigned + "-graph", None)
-                st.session_state[unassigned + "-view"] = "library"
+        if pending.get("run_setup"):
+            st.session_state[prefix + "-view"] = "run-setup"
+            st.session_state[reuse_key] = pending["reuse"]
+        if pending.get("from_unassigned"):
+            _close_node_editor(unassigned)
+            st.session_state.pop(unassigned + "-graph", None)
+            st.session_state[unassigned + "-view"] = "library"
         if pending.get("md_record"):
             source_node = next(node for node in pending["graph"]["nodes"] if node["data"]["kind"] == "md_source")
             _open_node_editor(prefix, source_node["id"])

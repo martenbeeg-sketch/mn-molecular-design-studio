@@ -6,6 +6,7 @@ import streamlit as st
 
 from mn_molecular_design_studio import dataset_structure_input
 from mn_molecular_design_studio.pipeline_execution_review import execution_rows, overview, quantity, reuse_plan, setting_values
+from mn_molecular_design_studio.pipeline_run_preview import step_labels
 from mn_molecular_design_studio.pipeline_saved_inputs import graph_structure_names
 
 
@@ -135,11 +136,25 @@ def show_workstations(prefix, owner_id):
             st.button("Refresh availability", key=prefix + "-refresh-workstations")
 
 
+def _input_action(data, default="Configure input"):
+    kind = data["kind"]
+    if kind == "target" and data["params"].get("target_input") == "idr":
+        return "Choose sequence"
+    return {
+        "target": "Choose structure", "structure_set_input": "Choose structures",
+        "sequence_set_input": "Choose sequences", "compound_set_input": "Choose compounds",
+        "md_source": "Choose MD results", "run_source": "Choose results",
+        "molecule_source": "Choose proteins", "ligand_sdf_input": "Choose ligand",
+        "docked_pose_source": "Choose results", "active_target": "Choose receptor",
+    }.get(kind, default)
+
+
 def show_problems(prefix, review, graph, open_editor, locate):
     """Keep issues and both possible fixes together, even for hidden supporting steps."""
     if review.ready:
         return
-    labels = {node["id"]: node["data"]["label"] for node in graph["nodes"]}
+    labels = step_labels(graph)
+    nodes = {node["id"]: node["data"] for node in graph["nodes"]}
     problems = {}
 
     def add(key, message, action):
@@ -155,9 +170,13 @@ def show_problems(prefix, review, graph, open_editor, locate):
             add(key, detail, "configure")
     for issue in review.issues:
         add(issue.node_id, issue.message, issue.action)
-    st.subheader(review.guidance[0], anchor=False)
+    with st.container(horizontal=True, vertical_alignment="center"):
+        guidance, color = review.guidance
+        st.badge(guidance, color=color)
+        if problems:
+            st.caption(quantity(len(problems), "item") + " to resolve before running")
     for index, (node_id, problem) in enumerate(problems.items()):
-        title, reason, fixes = st.columns([1.2, 3, 1.15], vertical_alignment="center")
+        title, reason, fixes = st.columns([1.2, 3, 1.35], vertical_alignment="center")
         title.text(labels.get(node_id, "Pipeline"))
         for message in problem["messages"]:
             issue = next((i for i in review.issues if i.node_id == node_id and i.message == message), None)
@@ -167,11 +186,15 @@ def show_problems(prefix, review, graph, open_editor, locate):
                 reason.error(message)
             else:
                 reason.warning(message)
-        if not node_id or "connections" in problem["actions"]:
-            fixes.button("Show connections" if node_id else "Return to canvas",
-                         key=f"{prefix}-run-locate-{index}", on_click=locate, args=(prefix, node_id))
-        if node_id and "configure" in problem["actions"]:
-            fixes.button("Configure", key=prefix + "-run-input-" + node_id,
+        if node_id not in nodes or "connections" in problem["actions"]:
+            target = node_id if node_id in nodes else None
+            fixes.button("Show connections" if target else "Return to canvas",
+                         key=f"{prefix}-run-locate-{index}", on_click=locate, args=(prefix, target))
+        if node_id in nodes and "configure" in problem["actions"]:
+            action = _input_action(nodes[node_id], "Edit step")
+            if action == "Edit step" and any("docking box" in msg.lower() for msg in problem["messages"]):
+                action = "Set docking box"
+            fixes.button(action, key=prefix + "-run-input-" + node_id, width="stretch",
                          help=f"Configure {labels[node_id]}", on_click=open_editor, args=(prefix, node_id))
 
 
@@ -198,6 +221,7 @@ def _setup_inputs(prefix, graph, review, rows, open_editor):
     incoming = {edge["target"] for edge in graph["edges"] if not edge.get("loop_back")}
     sources = [n for n in graph["nodes"] if n["id"] not in incoming and n["data"].get("enabled", True)]
     nodes = {n["id"]: n["data"] for n in graph["nodes"]}
+    labels = step_labels(graph)
     by_id = {row.node_id: row for row in rows}
     screen = {key: detail for _, key, detail, _ in review.screening}
     with st.container(border=True, gap="small"):
@@ -234,21 +258,15 @@ def _setup_inputs(prefix, graph, review, rows, open_editor):
                     if len(selected.labels) > 3:
                         detail += f" · +{len(selected.labels) - 3} more"
             title, value, action = st.columns([1.2, 2.7, 1.3], vertical_alignment="center")
-            title.text(data["label"])
+            title.text(labels[key])
             value.text(detail or "Review the inputs in this step.")
-            label = {
-                "target": "Choose structure", "structure_set_input": "Choose structures",
-                "sequence_set_input": "Choose sequences", "compound_set_input": "Choose compounds",
-                "md_source": "Choose MD results", "run_source": "Choose results",
-                "molecule_source": "Choose proteins", "ligand_sdf_input": "Choose ligand",
-                "docked_pose_source": "Choose results", "active_target": "Choose receptor",
-            }.get(data["kind"], "Configure input")
+            label = _input_action(data)
             action.button(label, key=prefix + "-setup-input-" + key, width="stretch",
                           on_click=open_editor, args=(prefix, key))
         for key, step in review.steps.items():
             if key in incoming and step["issues"]:
                 title, value, action = st.columns([1.2, 2.7, 1.3], vertical_alignment="center")
-                title.text(nodes[key]["label"])
+                title.text(labels[key])
                 value.text(" ".join(step["issues"]))
                 label = "Edit docking" if nodes[key]["kind"].startswith("tile_docking_") else "Edit step"
                 action.button(label, key=prefix + "-setup-fix-" + key, width="stretch",
@@ -285,20 +303,16 @@ def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_
     if not rows:
         if setup:
             st.info("Open the canvas to finish connecting steps before estimating the work.")
-        else:
-            st.subheader("Review pipeline", anchor=False)
         return ""
     reuse_labels, reuse_summary = ({}, "") if setup else reuse_plan(
         rows, graph, reuse=reuse, owner_id=owner_id, project_id=project_id, search_jobs=search_jobs)
     from .calculation_ui import pipeline_review
     by_id = {row.node_id: row for row in rows}
+    labels = step_labels(graph)
     main = [row for row in rows if row.main]
     with st.container(horizontal=True, vertical_alignment="center"):
-        st.subheader("Methods and batches" if setup else "Review pipeline", anchor=False, width="content")
+        st.subheader("Methods and batches" if setup else "What will run", anchor=False, width="content")
         st.caption(overview(rows))
-        if not review.ready and not setup:
-            guidance, color = review.guidance
-            st.badge(guidance, color=color)
         if main and len(main) < len(rows):
             show_all = st.toggle("All steps", key=f"{prefix}-all-steps-{graph['id']}",
                                  help="Include input sources, routing, screening rounds and Results.")
@@ -320,7 +334,7 @@ def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_
         for row in rows:
             node_id, data, step = row.node_id, row.data, row.step
             selection, connections = row.selection, row.connections
-            values = [data["label"], row.inputs, row.batch, row.work]
+            values = [labels[node_id], row.inputs, row.batch, row.work]
             heading = " ".join(f"**{plain(' '.join(value.split()) or '—')}**" for value in values)
             with st.expander(heading):
                 with st.container(horizontal=True, vertical_alignment="center"):
@@ -386,7 +400,7 @@ def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_
                         st.button("Edit scheduler batching", key=f"{prefix}-run-scheduler-batch-{node_id}",
                                   on_click=st.session_state.update, args=({prefix + "-resources-open": True,
                                       scheduler_key: node_id if editor == "step" else None},))
-    unavailable = [plain(row.data["label"]) for row in by_id.values()
+    unavailable = [plain(labels[row.node_id]) for row in by_id.values()
                    if row.selection and row.selection.unavailable and not row.step["issues"]]
     if unavailable:
         st.warning("Preview unavailable for " + ", ".join(unavailable) +

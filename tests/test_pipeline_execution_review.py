@@ -13,6 +13,22 @@ def _rows(graph):
         review_pipeline(graph), read_path=lambda value, _: Path(value), names={})}
 
 
+def test_repeated_names_keep_canvas_order_in_the_review_and_connections():
+    from mn_molecular_design_studio.pipeline_run_preview import step_labels
+
+    graph, structures = add_block(blank_program(), "structure_set_input")
+    graph["nodes"][-1]["data"]["params"]["structure_paths"] = ["first.pdb"]
+    graph, design = add_block(graph, "esm_if1", source=structures)
+    graph, score = add_block(graph, "ipsae", source=design)
+    graph["nodes"][-1]["data"]["label"] = graph["nodes"][-2]["data"]["label"] = "Review"
+    graph, _ = add_block(graph, "results", source=score)
+    graph["nodes"].reverse()
+    assert step_labels(graph)[score] == "Review · 1"
+    assert step_labels(graph)[design] == "Review · 2"
+    assert "← Review · 2 · " in _rows(graph)[score].connections[0][0]
+    assert graph["nodes"][1]["data"]["label"] == "Review"
+
+
 def test_mixed_review_distinguishes_inherited_estimate_from_direct_work(tmp_path):
     compounds = tmp_path / "compounds.json"
     write_compound_set(compounds, name="Test", owner_id="owner", project_id="project", created_at="2026-01-01",

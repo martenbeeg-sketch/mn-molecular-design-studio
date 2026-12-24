@@ -234,6 +234,42 @@ render_pipeline_builder(owner_id="owner", project_selector=lambda _: st.session_
     assert app.session_state["visual-pipeline-one-graph"]["id"] == graph["id"]
 
 
+def test_run_setup_keeps_graph_and_reuse_on_first_project_choice_only():
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph_ui import render_pipeline_builder
+render_pipeline_builder(owner_id="owner", project_selector=lambda _: st.session_state.get("project"),
+    submit_api=lambda *a: (_ for _ in ()).throw(AssertionError("Unexpected submission")),
+    search_jobs=lambda **k: {"items": []}, read_only_projects=("locked",))
+""", default_timeout=10)
+    graph = graphs.use_shared_pipeline_template("compare_docking_cofolding")
+    prefix = "visual-pipeline-unassigned"
+    app.session_state[prefix + "-graph"] = graph
+    app.session_state[prefix + "-view"] = "run-setup"
+    app.run()
+    assert not app.exception
+    assert app.button(key=prefix + "-submit-run").disabled
+    assert {button.label for button in app.button} >= {"Choose structure", "Choose compounds", "Set docking box"}
+    assert [title.value for title in app.subheader][:2] == ["Run setup", "What will run"]
+    app.checkbox(key=prefix + "-run-reuse-" + graph["id"]).uncheck().run()
+    app.session_state["project"] = "locked"
+    app.run()
+    assert not app.exception and "visual-pipeline-locked-graph" not in app.session_state
+    assert prefix + "-graph" in app.session_state
+    app.session_state["project"] = "one"
+    app.run()
+    assert not app.exception and prefix + "-graph" not in app.session_state
+    assert app.session_state["visual-pipeline-one-view"] == "run-setup"
+    assigned = app.session_state["visual-pipeline-one-graph"]
+    assert assigned["id"] == graph["id"] and assigned["edges"] == graph["edges"]
+    assert not app.checkbox(key="visual-pipeline-one-run-reuse-" + graph["id"]).value
+    app.session_state["project"] = "two"
+    app.run()
+    assert not app.exception and "visual-pipeline-two-graph" not in app.session_state
+
+
 def test_nested_workflow_settings_drop_saved_queries_and_keep_engine_and_batch():
     graph = starters.start_pipeline({"nodes": list(graphs.NODE_CATALOG)}, "docking", "tile_pose_redocking")
     tool = graph["nodes"][-2]["data"]

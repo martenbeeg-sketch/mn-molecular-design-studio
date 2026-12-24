@@ -3024,6 +3024,9 @@ def _render_workflow_setup() -> None:
 
 
 def _render_pipelines() -> None:
+    # Keep the canvas and both setup screens on the same revision in editable checkouts.
+    for module in ("pipeline_run_preview", "pipeline_execution_review", "calculation_ui", "pipeline_run_review_ui"):
+        reload_on_change(importlib.import_module("mn_molecular_design_studio." + module))
     from mn_molecular_design_studio import pipeline_node_ui, pipeline_graph_ui
     from mn_molecular_design_studio.cluster.service import shared_jobs
     reload_on_change(pipeline_node_ui)
