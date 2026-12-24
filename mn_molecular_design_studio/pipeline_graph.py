@@ -17,6 +17,8 @@ from mn_molecular_design_studio.binder_pipeline import (
     SEQUENCE_TARGET_STEPS, STRUCTURE_TARGET_INPUTS, TEMPLATE_IDR_STEPS, sequence_template_parameters,
 )
 from mn_molecular_design_studio.runtime import app_home
+from mn_molecular_design_studio.pipeline_recipes import RECIPES
+from mn_molecular_design_studio.pipeline_template_sync import Gallery
 from mn_molecular_design_studio.rfd4_proteina_input import (
     CUDA_FOLDING_LABEL, CUDA_FOLDING_WORKFLOW, CUDA_LABEL, CUDA_TASKS_EXCLUDED, CUDA_WORKFLOW,
     DESIGN_COUNT_DEFAULT, DESIGN_COUNT_MAX, DESIGN_CPU_DEFAULT, GENERATION_ONLY_LABEL, GENERATION_ONLY_WORKFLOW,
@@ -2776,6 +2778,17 @@ def inspect_graph(graph):
     return plan, list(dict.fromkeys(problems))
 
 
+def consumer_kinds(graph, source_id):
+    """Direct enabled consumers of a source, for input pickers and validation."""
+    downstream = {edge["target"] for edge in graph["edges"] if edge["source"] == source_id}
+    return {n["data"]["kind"] for n in graph["nodes"]
+            if n["id"] in downstream and n["data"].get("enabled", True)}
+
+
+def accepts_trajectory_batch(graph, source_id):
+    return consumer_kinds(graph, source_id) <= {"md_analysis", "results"}
+
+
 def validate_graph(graph: dict, *, require_inputs=False, require_files=True, allow_incomplete=False, execution_graph=False) -> dict:
     return _validate_graph(graph, require_inputs=require_inputs, require_files=require_files,
                            allow_incomplete=allow_incomplete, execution_graph=execution_graph)
@@ -3025,8 +3038,7 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
                          require_files or item["source_run_dir"].startswith("cluster://")}
                 if len(named) > 1:
                     raise PipelineInputError(node_id, "Choose trajectories on one workstation for this pipeline.")
-                if any(nodes[edge["target"]]["data"]["kind"] not in {"md_analysis", "results"}
-                       and nodes[edge["target"]]["data"].get("enabled", True) for edge in outgoing_edges[node_id]):
+                if not accepts_trajectory_batch(graph, node_id):
                     raise PipelineInputError(node_id, "Connect multiple trajectories to MD Analysis or Results. Other MD steps require one trajectory.")
         if kind in tile_workflows.TILES:
             linked = {edge.get("targetHandle", "in"): edge["source"] for edge in incoming_edges[node_id]}
@@ -3469,6 +3481,7 @@ SHARED_TEMPLATE_STARTERS = {
     "docked_pose_shortlist": ("Docked poses to MD shortlist", "Refine and compare saved docking poses, then review a shortlist for MD."),
     "md_analysis": ("Analyze an MD run", "Open a saved production segment and summarize its trajectory."),
     "opengbsa_analysis": ("OpenGBSA", "Estimate binding enthalpy from a saved MD production segment."),
+    **{key: (recipe.name, recipe.description) for key, recipe in RECIPES.items()},
 }
 
 PROTEIN_DESIGN_STARTING_POINTS = (
@@ -3604,11 +3617,14 @@ def _stable_starter_ids(graph):
         group["members"] = [replacements.get(member, member) for member in group["members"]]
 
 
-def get_shared_pipeline_template(template_id: str) -> dict:
+def get_shared_pipeline_template(template_id: str, *, gallery=None) -> dict:
     path = _shared_template_path(template_id)
     points = shared_template_starting_points(template_id)
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
+        record = (gallery or Gallery(path.parent)).read(path)
+        # Older publications may still contain selections. Keep their revision
+        # for optimistic locking, but never send those inputs to a new reader.
+        record["graph"] = _portable_template_graph(record["graph"])
     except FileNotFoundError:
         if template_id in SHARED_TEMPLATE_STARTERS:
             name, description = SHARED_TEMPLATE_STARTERS[template_id]
@@ -3618,7 +3634,10 @@ def get_shared_pipeline_template(template_id: str) -> dict:
         else:
             raise LookupError("Shared pipeline template not found.") from None
         graph_id = hashlib.sha256(template_id.encode("utf-8")).hexdigest()[:32]
-        starter = _protein_design_starter(template_id) if points else new_graph(template_id)
+        if template_id in RECIPES:
+            starter = RECIPES[template_id].build()
+        else:
+            starter = _protein_design_starter(template_id) if points else new_graph(template_id)
         graph = clean_graph({**starter, "id": graph_id, "name": name})
         _stable_starter_ids(graph)
         record = {"id": template_id, "name": name, "description": description,
@@ -3628,14 +3647,18 @@ def get_shared_pipeline_template(template_id: str) -> dict:
     return record
 
 
+def shared_template_ids(*, gallery=None):
+    for key in (gallery or Gallery(_shared_template_root())).ids():
+        if re.fullmatch(r"[a-f0-9]{32}", key):
+            yield key
+    yield from SHARED_TEMPLATE_STARTERS
+
+
 def list_shared_pipeline_templates() -> list[dict]:
-    saved = []
-    for path in _shared_template_root().glob("*.json"):
-        if path.stem in SHARED_TEMPLATE_STARTERS or path.stem in _PROTEIN_DESIGN_NAMES:
-            continue
-        saved.append(_template_summary(get_shared_pipeline_template(path.stem)))
-    starters = [_template_summary(get_shared_pipeline_template(key)) for key in SHARED_TEMPLATE_STARTERS]
-    return sorted(saved, key=lambda item: item["saved_at"], reverse=True) + starters
+    gallery = Gallery(_shared_template_root())
+    records = [_template_summary(get_shared_pipeline_template(key, gallery=gallery))
+               for key in shared_template_ids(gallery=gallery)]
+    return sorted(records, key=lambda item: item.get("saved_at", ""), reverse=True)
 
 
 _TEMPLATE_INPUT_FIELDS = {
@@ -3647,18 +3670,52 @@ _TEMPLATE_INPUT_FIELDS = {
     "topology_relative_path", "worker_nodes", "gpu_selection", "ssh_user", "deadline_at",
     "gpu_device", "workstation_selection", "option_id", "project_id", "job_id", "run_id", "source_job",
     "dataset_id", "molecule_id", "structure_id", "sequence", "smiles",
+    "chain", "chains", "chain_ids", "hotspots", "coldspots", "fixed_residues", "designed_residues",
+    "fixed_sequence_positions", "non_binding_residues", "motif_residues", "bias_aa_per_residue",
+    "omit_aa_per_residue", "transmembrane_buried", "transmembrane_interface", "atom_conditions",
+    "ori_token", "ligands", "ligand_formal_charges_json", "trim_ranges_json", "bias_by_res_json",
+    "input_files", "avoid_structures", "also_bind_structures", "grouped_inputs", "source_job_reference",
+    "md_selections", "compound_name", "design_yaml", "target_msa_a3m", "rna_secondary_structure",
+    "pharmacophore_query", "ligand_key", "binder_template", "contacts", "bioemu2_contacts", "bioemu2_potentials",
+    "motif_atom_spec", "motif_contig", "scaffold_edits", "scaffold_name",
+    "source_segments", "expected_source_sha256", "structure_templates", "input_preparation_history_text",
+    "campaign_name", "library_name", "job_name", "compound_id", "candidate_ids", "chain_id",
+    "ligand_value", "ligand_ccd_overrides", "receptor_selection", "contact_residue", "contact_atom",
+    "preparation_recipe", "residue_mapping", "redesign_residues", "fixed_atoms", "uniprot",
+    "pharmacophore_json", "pharmacophore_posp", "json_config", "accept_alphafold3_terms", "import_to_database",
+    "center_x", "center_y", "center_z", "size_x", "size_y", "size_z",
 }
 
 
-def _template_settings(value):
+def _template_settings(value, *, fields=(), workflow_fields=()):
     from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import is_user_input_path_key
 
     if isinstance(value, dict):
-        return {
-            key: _template_settings(child) for key, child in value.items()
-            if key not in _TEMPLATE_INPUT_FIELDS and not is_user_input_path_key(key)
-            and not key.endswith(("_project_id", "_job_id", "_run_id", "_uri"))
-        }
+        # A switch such as pack_side_chains isn't a chain selection. Only trust
+        # scalar options at their declared level, never arbitrary override JSON.
+        types = {f["name"]: f["type"] for f in fields}
+        portable = {}
+        for key, child in value.items():
+            if key in _TEMPLATE_INPUT_FIELDS:
+                continue
+            kind = types.get(key)
+            if key == "yaml_protocol":
+                if kind in {"select", "str"} and child in _BOLTZGEN_PROTOCOLS:
+                    portable[key] = child
+                continue
+            if kind in {"select", "boolean", "number"} or (
+                    kind == "bool" and type(child) is bool or kind == "int" and type(child) is int
+                    or kind == "float" and type(child) in (float, int) and math.isfinite(child)):
+                portable[key] = child
+                continue
+            if (is_user_input_path_key(key) or key == "sequences"
+                    or key.endswith(("_project_id", "_job_id", "_run_id", "_uri", "_paths", "_sequence",
+                                     "_chain", "_chains", "_chain_id", "_dataset_id", "_dataset_ids",
+                                     "_structure_id", "_structure_ids", "_molecule_id", "_molecule_ids"))):
+                continue
+            nested = workflow_fields if key == "workflow_parameters" else ()
+            portable[key] = _template_settings(child, fields=nested)
+        return portable
     if isinstance(value, list):
         return [_template_settings(child) for child in value]
     return value
@@ -3680,7 +3737,10 @@ def _portable_template_graph(graph):
         data = node["data"]
         if data.pop("retained_run_dir", ""):
             data["enabled"] = True
-        params = _template_settings(data["params"])
+        data.pop("interface_overrides", None)
+        tile = tile_workflows.TILES.get(data["kind"])
+        params = _template_settings(data["params"], fields=NODE_CATALOG[data["kind"]]["fields"],
+                                    workflow_fields=tile_workflows.parameter_descriptors(tile.workflow) if tile else ())
         for key in ("engine_overrides_json", "options_json"):
             if params.get(key):
                 settings = json.loads(params[key])
@@ -3694,8 +3754,6 @@ def _portable_template_graph(graph):
 def save_shared_pipeline_template(graph: dict, *, template_id: str | None = None,
                                   name: str | None = None, expected_revision: str | None = None) -> dict:
     """Publish a portable recipe or update the same shared template revision."""
-    from mn_molecular_design_studio.cluster.config import atomic_json
-
     graph = _portable_template_graph(graph)
     name = graph["name"] if name is None else name
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 160:
@@ -3714,11 +3772,13 @@ def save_shared_pipeline_template(graph: dict, *, template_id: str | None = None
         _require_pipeline_revision(expected_revision)
     path = _shared_template_path(template_id)
     graph = {**graph, "name": name}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with (path.parent / ".templates.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    gallery = Gallery(path.parent)
+    if gallery.replica:
+        from .pipeline_template_library import preview
+        graph = dict(preview(graph), name=name, id=template_id if re.fullmatch(r"[a-f0-9]{32}", template_id) else graph["id"])
+    with gallery.edit():
         try:
-            current = get_shared_pipeline_template(template_id)
+            current = get_shared_pipeline_template(template_id, gallery=gallery)
         except LookupError:
             current = None
         if current:
@@ -3732,7 +3792,7 @@ def save_shared_pipeline_template(graph: dict, *, template_id: str | None = None
                   "saved_at": datetime.now(timezone.utc).isoformat()}
         if current and "description" in current:
             record["description"] = current["description"]
-        atomic_json(path, record)
+        gallery.write(path, record)
         if (points := shared_template_starting_points(template_id)):
             record["starting_points"] = points
     return record
@@ -3749,16 +3809,25 @@ def save_pipeline_template(owner_id: str, project_id: str, pipeline_id: str, *,
     return _template_summary(save_shared_pipeline_template(current["graph"], name=name))
 
 
+def template_draft(graph: dict) -> dict:
+    """Create an independent draft, including from an edited preview or legacy template."""
+    draft = _portable_template_graph({**graph, "id": uuid.uuid4().hex})
+    if not draft["nodes"]:
+        raise ValueError("This template has no steps.")
+    validate_graph(draft, allow_incomplete=True, require_files=False)
+    return draft
+
+
 def use_shared_pipeline_template(template_id: str) -> dict:
-    graph = get_shared_pipeline_template(template_id)["graph"]
-    return clean_graph({**graph, "id": uuid.uuid4().hex})
+    return template_draft(get_shared_pipeline_template(template_id)["graph"])
 
 
 def list_pipeline_templates(owner_id: str, project_id: str) -> list[dict]:
     templates = []
-    for path in (scope_root(owner_id, project_id) / "templates").glob("*.json"):
+    gallery = Gallery(scope_root(owner_id, project_id) / "templates")
+    for identifier in gallery.ids():
         try:
-            templates.append(_template_summary(json.loads(path.read_text(encoding="utf-8"))))
+            templates.append(_template_summary(gallery.read(gallery.root / f"{identifier}.json")))
         except (OSError, ValueError, TypeError, KeyError):
             continue
     return sorted(templates, key=lambda item: item["created_at"], reverse=True)
@@ -3769,10 +3838,10 @@ def new_pipeline_from_template(owner_id: str, project_id: str, template_id: str)
         raise ValueError("Invalid template ID.")
     path = scope_root(owner_id, project_id) / "templates" / f"{template_id}.json"
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
+        record = Gallery(path.parent).read(path)
     except FileNotFoundError as exc:
         raise LookupError("Pipeline template not found.") from exc
-    return clean_graph({**record["graph"], "id": uuid.uuid4().hex, "name": record["name"]})
+    return template_draft({**record["graph"], "name": record["name"]})
 
 
 def list_versions(owner_id: str, project_id: str, pipeline_id: str) -> list[dict]:

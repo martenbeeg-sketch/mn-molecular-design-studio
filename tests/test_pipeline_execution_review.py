@@ -13,6 +13,22 @@ def _rows(graph):
         review_pipeline(graph), read_path=lambda value, _: Path(value), names={})}
 
 
+def test_repeated_names_keep_canvas_order_in_the_review_and_connections():
+    from mn_molecular_design_studio.pipeline_run_preview import step_labels
+
+    graph, structures = add_block(blank_program(), "structure_set_input")
+    graph["nodes"][-1]["data"]["params"]["structure_paths"] = ["first.pdb"]
+    graph, design = add_block(graph, "esm_if1", source=structures)
+    graph, score = add_block(graph, "ipsae", source=design)
+    graph["nodes"][-1]["data"]["label"] = graph["nodes"][-2]["data"]["label"] = "Review"
+    graph, _ = add_block(graph, "results", source=score)
+    graph["nodes"].reverse()
+    assert step_labels(graph)[score] == "Review · 1"
+    assert step_labels(graph)[design] == "Review · 2"
+    assert "← Review · 2 · " in _rows(graph)[score].connections[0][0]
+    assert graph["nodes"][1]["data"]["label"] == "Review"
+
+
 def test_mixed_review_distinguishes_inherited_estimate_from_direct_work(tmp_path):
     compounds = tmp_path / "compounds.json"
     write_compound_set(compounds, name="Test", owner_id="owner", project_id="project", created_at="2026-01-01",
@@ -39,6 +55,9 @@ def test_mixed_review_distinguishes_inherited_estimate_from_direct_work(tmp_path
     assert "one eligible candidate per compound" in rows[evaluate].note
     assert rows[dock].resources.endswith(" · CPU only")
     assert rows[evaluate].resources.endswith(" · CPU only")
+    assert rows[dock].compute.endswith(" · CPU only")
+    assert rows[dock].partition == "2 batches of 50 and a final batch of 3"
+    assert not rows[evaluate].partition  # An estimate cannot establish the last batch size.
     graph["nodes"][-2]["data"]["execution"] = {"mode": "sharded", "batch_size": 100}
     rows = _rows(graph)
     assert (rows[evaluate].batch, rows[evaluate].work) == ("100", "≈ 2 batches")
@@ -53,6 +72,7 @@ def test_screening_review_only_estimates_the_initial_round():
     dock["data"]["params"].update(worker_batch_size=10000, worker_nodes=[{"node_id": "test", "cpu_cores": 4}])
     row = _rows(graph)[dock["id"]]
     assert (row.inputs, row.batch, row.work) == ("10,103 compounds", "10,000", "2 batches · round 1")
+    assert row.partition == "1 batch of 10,000 and a final batch of 103"
     assert "Later rounds" in row.note
 
 
@@ -74,6 +94,63 @@ def test_workstation_review_excludes_inaccessible_capacity_and_paused_devices():
     assert [row["Status"] for row in rows] == ["Accepting jobs", "Offline", "New jobs paused"]
     assert workstation_snapshot([{**report, "snapshot": {**snapshot, "resources": {}}}])[0] == (
         "1 workstation accepting jobs")
+
+
+def test_denied_worker_check_opens_exact_step_without_disclosing_worker_or_submitting():
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio.cluster.workstation_access import DENIED
+
+    graph = new_graph("unidock_active_learning")
+    docking = next(n for n in graph["nodes"] if n["data"]["kind"] == "active_docking")
+    docking["data"]["params"]["worker_nodes"] = [{"node_id": "private-worker"}]
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph_ui import _open_node_editor
+from mn_molecular_design_studio.pipeline_run_review_ui import show_readiness
+show_readiness({"error": st.session_state["message"]}, graph=st.session_state["test-graph"],
+               prefix="test", open_editor=_open_node_editor)
+""", default_timeout=10)
+    app.session_state["test-graph"] = graph
+    app.session_state["message"] = "Review the selected project."
+    app.run()
+    assert not app.exception and not app.button
+    app.session_state["message"] = DENIED
+    app.run()
+    assert not app.exception and not any("private-worker" in t.value for t in app.text)
+    app.button(key="test-review-workers-" + docking["id"]).click().run()
+    assert not app.exception and app.session_state["test-editor"]["node_id"] == docking["id"]
+
+
+def test_source_list_uses_only_enabled_consumers_and_escapes_selected_names():
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio.pipeline_execution_review import connected_sources
+    from mn_molecular_design_studio.pipeline_recipes import RECIPES
+    from mn_molecular_design_studio.pipeline_run_preview import step_labels
+
+    graph = RECIPES["compare_sequence_folds"].build()
+    nodes = {n["data"]["kind"]: n for n in graph["nodes"]}
+    source = nodes["sequence_set_input"]["id"]
+    first, second = nodes["prediction_esmfold"]["id"], nodes["af3"]["id"]
+    nodes["sequence_set_input"]["data"]["params"]["sequences"] = ">model<1>\nACDE"
+    nodes["sequence_set_input"]["data"]["label"] = "Dataset <2>"
+    nodes["af3"]["data"]["enabled"] = False
+    rows = _rows(graph)
+    labels = step_labels(graph)
+    assert list(connected_sources(rows.values(), labels)) == [
+        (source, "1 sequence · model<1>", [labels[first]])]
+    assert rows[second].compute == "—"
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph_ui import _render_pipeline_run_setup
+_render_pipeline_run_setup("test", "project", st.session_state["test-graph"], None, True)
+""", default_timeout=10)
+    app.session_state["test-graph"] = graph
+    app.run()
+    assert not app.exception
+    route, = [item.proto.body for item in app.get("html") if item.proto.body.startswith('<div class="source-route"')]
+    assert "model&lt;1&gt;" in route and "Dataset &lt;2&gt;" in route and "ACDE" not in route
+    app.button(key="test-source-edit-" + source).click().run()
+    assert not app.exception and app.session_state["test-editor"]["node_id"] == source
 
 
 def test_review_pages_inputs_and_only_exposes_compact_tool_settings():

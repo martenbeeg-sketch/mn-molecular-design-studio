@@ -1,20 +1,24 @@
 """Compact execution review with the same editable steps as the canvas."""
 import re
 import sqlite3
+from html import escape
 
 import streamlit as st
 
 from mn_molecular_design_studio import dataset_structure_input
-from mn_molecular_design_studio.pipeline_execution_review import execution_rows, overview, quantity, reuse_plan, setting_values
+from mn_molecular_design_studio.pipeline_execution_review import (
+    connected_sources, execution_rows, overview, quantity, reuse_plan, setting_values,
+)
+from mn_molecular_design_studio.pipeline_run_preview import step_labels
 from mn_molecular_design_studio.pipeline_saved_inputs import graph_structure_names
 
 
-# Keep native keyboard-accessible Streamlit disclosures. The four bold phrases
+# Keep native keyboard-accessible Streamlit disclosures. The five bold phrases
 # in each summary line up with the headings, and wrap into pairs on narrow screens.
 _REVIEW_STYLE = """
 <style>
 .st-key-run-review-grid {
-    --review-columns: minmax(0, 1.65fr) minmax(0, 1.32fr) minmax(0, .8fr) minmax(0, 1.1fr);
+    --review-columns: 1.38fr 1.2fr .76fr 1fr 1fr;
     --review-line: rgba(118, 135, 129, .24);
     container-type: inline-size;
     border: 1px solid var(--review-line);
@@ -49,6 +53,7 @@ _REVIEW_STYLE = """
 }
 .st-key-run-review-grid details > summary [data-testid="stMarkdownContainer"] {flex: 1; min-width: 0}
 .st-key-run-review-grid summary p strong {
+    min-width: 0;
     font-size: .91rem;
     font-weight: 400;
     line-height: 1.35;
@@ -56,8 +61,23 @@ _REVIEW_STYLE = """
     font-variant-numeric: tabular-nums;
 }
 .st-key-run-review-grid summary p strong:first-child {font-weight: 600}
-.st-key-run-review-grid summary p strong:last-child {font-weight: 500}
-@container (max-width: 630px) {
+.st-key-run-review-grid summary p strong:nth-child(n+4) {font-weight:500}
+.st-key-run-sources {container-type:inline-size}
+.st-key-run-sources [data-testid="stHorizontalBlock"] {flex-wrap:nowrap}
+.st-key-run-sources [data-testid="stHorizontalBlock"] > :first-child {flex:1 1 0; min-width:0}
+.st-key-run-sources [data-testid="stHorizontalBlock"] > :last-child {flex:0 0 auto}
+.st-key-run-sources .source-route {
+    display:grid;
+    grid-template-columns: 1fr 1.3fr 1.8fr;
+    gap:.8rem;
+    align-items:center;
+    font-size:.88rem;
+    line-height:1.35;
+    overflow-wrap:anywhere;
+}
+.st-key-run-sources .source-route span:last-of-type {opacity:.85}
+@container (max-width: 720px) {
+    .st-key-run-sources .source-route {grid-template-columns:1fr; gap:3px}
     .st-key-run-review-grid .run-review-head {display:none}
     .st-key-run-review-grid details > summary [data-testid="stMarkdownContainer"] p {
         grid-template-columns: 1fr 1fr;
@@ -65,7 +85,9 @@ _REVIEW_STYLE = """
     }
     .st-key-run-review-grid summary p strong:first-child {grid-column: 1 / -1}
     .st-key-run-review-grid summary p strong:nth-child(3)::before {content: "Batch · "}
-    .st-key-run-review-grid summary p strong:last-child {grid-column: 1 / -1}
+    .st-key-run-review-grid summary p strong:nth-child(2)::before {content: "Input · "}
+    .st-key-run-review-grid summary p strong:nth-child(4)::before {content: "Work · "}
+    .st-key-run-review-grid summary p strong:last-child::before {content: "Per job · "}
 }
 </style>
 """
@@ -135,11 +157,25 @@ def show_workstations(prefix, owner_id):
             st.button("Refresh availability", key=prefix + "-refresh-workstations")
 
 
+def _input_action(data, default="Configure input"):
+    kind = data["kind"]
+    if kind == "target" and data["params"].get("target_input") == "idr":
+        return "Choose sequence"
+    return {
+        "target": "Choose structure", "structure_set_input": "Choose structures",
+        "sequence_set_input": "Choose sequences", "compound_set_input": "Choose compounds",
+        "md_source": "Choose MD results", "run_source": "Choose results",
+        "molecule_source": "Choose proteins", "ligand_sdf_input": "Choose ligand",
+        "docked_pose_source": "Choose results", "active_target": "Choose receptor",
+    }.get(kind, default)
+
+
 def show_problems(prefix, review, graph, open_editor, locate):
     """Keep issues and both possible fixes together, even for hidden supporting steps."""
     if review.ready:
         return
-    labels = {node["id"]: node["data"]["label"] for node in graph["nodes"]}
+    labels = step_labels(graph)
+    nodes = {node["id"]: node["data"] for node in graph["nodes"]}
     problems = {}
 
     def add(key, message, action):
@@ -155,9 +191,13 @@ def show_problems(prefix, review, graph, open_editor, locate):
             add(key, detail, "configure")
     for issue in review.issues:
         add(issue.node_id, issue.message, issue.action)
-    st.subheader(review.guidance[0], anchor=False)
+    with st.container(horizontal=True, vertical_alignment="center"):
+        guidance, color = review.guidance
+        st.badge(guidance, color=color)
+        if problems:
+            st.caption(quantity(len(problems), "item") + " to resolve before running")
     for index, (node_id, problem) in enumerate(problems.items()):
-        title, reason, fixes = st.columns([1.2, 3, 1.15], vertical_alignment="center")
+        title, reason, fixes = st.columns([1.2, 3, 1.35], vertical_alignment="center")
         title.text(labels.get(node_id, "Pipeline"))
         for message in problem["messages"]:
             issue = next((i for i in review.issues if i.node_id == node_id and i.message == message), None)
@@ -167,17 +207,33 @@ def show_problems(prefix, review, graph, open_editor, locate):
                 reason.error(message)
             else:
                 reason.warning(message)
-        if not node_id or "connections" in problem["actions"]:
-            fixes.button("Show connections" if node_id else "Return to canvas",
-                         key=f"{prefix}-run-locate-{index}", on_click=locate, args=(prefix, node_id))
-        if node_id and "configure" in problem["actions"]:
-            fixes.button("Configure", key=prefix + "-run-input-" + node_id,
+        if node_id not in nodes or "connections" in problem["actions"]:
+            target = node_id if node_id in nodes else None
+            fixes.button("Show connections" if target else "Return to canvas",
+                         key=f"{prefix}-run-locate-{index}", on_click=locate, args=(prefix, target))
+        if node_id in nodes and "configure" in problem["actions"]:
+            action = _input_action(nodes[node_id], "Edit step")
+            if action == "Edit step" and any("docking box" in msg.lower() for msg in problem["messages"]):
+                action = "Set docking box"
+            fixes.button(action, key=prefix + "-run-input-" + node_id, width="stretch",
                          help=f"Configure {labels[node_id]}", on_click=open_editor, args=(prefix, node_id))
 
 
-def show_readiness(check):
+def show_readiness(check, *, graph, prefix, open_editor):
+    from .cluster.workstation_access import DENIED
+
     if check.get("error"):
         st.error(check["error"])
+        if check["error"] == DENIED or check["error"].startswith(("A saved worker ", "A saved GPU ")):
+            labels = step_labels(graph)
+            for node in graph["nodes"]:
+                data = node["data"]
+                if data["kind"] == "active_docking" and data["params"].get("worker_nodes"):
+                    with st.container(horizontal=True, vertical_alignment="center"):
+                        st.text(labels[node["id"]])
+                        st.caption("Saved computers must be available to your account.")
+                        st.button("Review computers", key=prefix + "-review-workers-" + node["id"],
+                                  on_click=open_editor, args=(prefix, node["id"]))
         st.caption("Nothing was submitted. Resolve the issue and check readiness again.")
     elif check.get("valid"):
         if check.get("ready_to_run"):
@@ -191,7 +247,86 @@ def show_readiness(check):
             st.warning(str(warning))
 
 
-def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_id, search_jobs, basic=False):
+def _setup_inputs(prefix, graph, review, rows, open_editor):
+    """Offer the actual source editors, including inputs embedded in the first tool."""
+    from .pipeline_graph import accepts_trajectory_batch, consumer_kinds
+
+    incoming = {edge["target"] for edge in graph["edges"] if not edge.get("loop_back")}
+    sources = [n for n in graph["nodes"] if n["id"] not in incoming and n["data"].get("enabled", True)]
+    nodes = {n["id"]: n["data"] for n in graph["nodes"]}
+    labels = step_labels(graph)
+    by_id = {row.node_id: row for row in rows}
+    screen = {key: detail for _, key, detail, _ in review.screening}
+    with st.container(border=True, gap="small"):
+        st.subheader("Inputs", anchor=False)
+        for node in sources:
+            key, data = node["id"], node["data"]
+            row = by_id.get(key)
+            step = review.steps.get(key, {})
+            selected = row.selection if row else None
+            detail = screen.get(key) or " ".join(step.get("issues", []))
+            consumers = consumer_kinds(graph, key)
+            if data["kind"] == "sequence_set_input" and not data["params"]["sequences"].strip():
+                detail = "Select one or more protein sequences from Datasets."
+            elif data["kind"] == "compound_set_input" and not data["params"]["compound_set_file"]:
+                detail = "Select saved compounds or a collection from Datasets."
+            elif data["kind"] == "structure_set_input" and not data["params"]["structure_paths"]:
+                detail = "Select one or more structures from Datasets."
+            elif data["kind"] == "target" and not data["params"]["target_pdb"] and data["params"]["target_input"] == "structure":
+                detail = "Select a structure from Datasets. Connected steps share this target."
+            elif data["kind"] == "molecule_source" and not (
+                    data["params"].get("source_run_dir") or data["params"].get("grouped_inputs")):
+                detail = ("Choose proteins with saved coordinates from Datasets for Foldseek."
+                          if "foldseek" in consumers else "Choose proteins or complexes from Datasets.")
+            elif data["kind"] == "run_source" and not data["params"].get("run_reference") and consumers & {"plip", "posebusters"}:
+                detail = "Select a completed docking run and the poses to check in My Results."
+            elif data["kind"] == "ligand_sdf_input" and not data["params"].get("ligand_sdf"):
+                detail = "Choose the matching ligand SDF from Datasets."
+            elif data["kind"] == "md_source" and not data["params"].get("source_run_dir") and not accepts_trajectory_batch(graph, key):
+                detail = "Choose one production segment and its topology from My Results."
+            if not detail and selected:
+                detail = selected.summary
+                if selected.labels:
+                    detail += " · " + " · ".join(selected.labels[:3])
+                    if len(selected.labels) > 3:
+                        detail += f" · +{len(selected.labels) - 3} more"
+            title, value, action = st.columns([1.2, 2.7, 1.3], vertical_alignment="center")
+            title.text(labels[key])
+            value.text(detail or "Review the inputs in this step.")
+            label = _input_action(data)
+            action.button(label, key=prefix + "-setup-input-" + key, width="stretch",
+                          on_click=open_editor, args=(prefix, key))
+        for key, step in review.steps.items():
+            if key in incoming and step["issues"]:
+                title, value, action = st.columns([1.2, 2.7, 1.3], vertical_alignment="center")
+                title.text(labels[key])
+                value.text(" ".join(step["issues"]))
+                label = "Edit docking" if nodes[key]["kind"].startswith("tile_docking_") else "Edit step"
+                action.button(label, key=prefix + "-setup-fix-" + key, width="stretch",
+                              on_click=open_editor, args=(prefix, key))
+        for issue in review.issues:
+            if issue.node_id not in review.steps:
+                st.info(issue.message)
+
+
+def _show_sources(prefix, rows, labels, open_editor):
+    sources = list(connected_sources(rows, labels))
+    if not sources:
+        return
+    with st.container(key="run-sources", border=True, gap="small",
+                      height=270 if len(sources) > 5 else "content"):
+        st.markdown("**Selected inputs**")
+        for key, detail, recipients in sources:
+            with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+                destination = " → " + ", ".join(recipients) if recipients else ""
+                st.html(f'<div class="source-route"><strong>{escape(labels[key])}</strong>'
+                        f'<span>{escape(detail)}</span><span>{escape(destination)}</span></div>')
+                st.button("Edit input", icon=":material/edit:", help="Edit input · " + labels[key],
+                          key=prefix + "-source-edit-" + key, on_click=open_editor, args=(prefix, key))
+
+
+def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_id, search_jobs, basic=False,
+                setup=False):
     def plain(text):
         # File, step and item names are text, even when they contain Markdown syntax.
         return re.sub(r"([\\\[\]<>*_~\x60$])", r"\\\1", text)
@@ -212,39 +347,41 @@ def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_
             caption(" · ".join(selection.labels[start:start + limit]))
 
     rows = execution_rows(review, read_path=dataset_structure_input.readable_input_path, names=graph_structure_names(graph, project_id))
+    if setup:
+        _setup_inputs(prefix, graph, review, rows, open_editor)
     if not rows:
-        st.subheader("Review pipeline", anchor=False)
+        if setup:
+            st.info("Open the canvas to finish connecting steps before estimating the work.")
         return ""
-    reuse_labels, reuse_summary = reuse_plan(rows, graph, reuse=reuse, owner_id=owner_id,
-                                            project_id=project_id, search_jobs=search_jobs)
-    from .calculation_ui import pipeline_review
+    reuse_labels, reuse_summary = ({}, "") if setup else reuse_plan(
+        rows, graph, reuse=reuse, owner_id=owner_id, project_id=project_id, search_jobs=search_jobs)
     by_id = {row.node_id: row for row in rows}
+    labels = step_labels(graph)
     main = [row for row in rows if row.main]
     with st.container(horizontal=True, vertical_alignment="center"):
-        st.subheader("Review pipeline", anchor=False, width="content")
+        st.subheader("Methods and batches" if setup else "What will run", anchor=False, width="content")
         st.caption(overview(rows))
-        if not review.ready:
-            guidance, color = review.guidance
-            st.badge(guidance, color=color)
         if main and len(main) < len(rows):
             show_all = st.toggle("All steps", key=f"{prefix}-all-steps-{graph['id']}",
                                  help="Include input sources, routing, screening rounds and Results.")
             if not show_all:
                 rows = main
-    pipeline_review(list(by_id.values()), local=any(
-        r.data["kind"] == "docked_pose_source" and r.data.get("enabled", True) for r in by_id.values()))
-    if basic:
-        st.caption("Open a row to check its inputs and change tool settings. Check readiness verifies inputs without starting jobs.")
+    st.html(_REVIEW_STYLE)
+    if setup:
+        st.caption("Open a row to check its connected inputs and edit the tool settings.")
+    else:
+        _show_sources(prefix, by_id.values(), labels, open_editor)
+        st.caption("Open a step to review its inputs and settings. Estimates show the work before any reuse.")
     scheduler_key = f"{prefix}-{graph['id']}-scheduled-step"
     screening = {key: (label, detail) for label, key, detail, missing in review.screening if not missing}
-    st.html(_REVIEW_STYLE)
     with st.container(key="run-review-grid", gap=None):
         st.html('<div class="run-review-head"><span>Step</span><span>Input</span>'
-                '<span>Batch size</span><span>Expected work</span></div>')
+                '<span>Batch size</span><span>Expected work</span><span>Per job</span></div>')
         for row in rows:
             node_id, data, step = row.node_id, row.data, row.step
             selection, connections = row.selection, row.connections
-            values = [data["label"], row.inputs, row.batch, row.work]
+            batch = "Tool managed" if row.batch == "Native" else row.batch
+            values = [labels[node_id], row.inputs, batch, row.work, row.compute]
             heading = " ".join(f"**{plain(' '.join(value.split()) or '—')}**" for value in values)
             with st.expander(heading):
                 with st.container(horizontal=True, vertical_alignment="center"):
@@ -253,10 +390,12 @@ def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_
                         caption(reuse_labels[node_id])
                     if row.note:
                         caption(row.note)
+                    if row.partition:
+                        caption(row.partition)
                 left, right = st.columns(2, gap="large")
                 with left:
                     st.markdown("**Inputs**")
-                    if selection:
+                    if selection and not (selection.unavailable and step["issues"]):
                         show_selection(selection, node_id)
                     # Include the underlying datasets for assembled prediction inputs.
                     sources = [by_id[src["id"]] for route in step["inputs"].values() for src in route["sources"]
@@ -294,7 +433,10 @@ def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_
                     elif not (row.resources or row.settings or scheduler or native):
                         st.caption("Uses the connected inputs and saved configuration.")
                 with st.container(horizontal=True):
-                    if node_id in screening and not step["issues"]:
+                    if setup:
+                        st.button("Edit step", key=prefix + "-setup-edit-" + node_id,
+                                  on_click=open_editor, args=(prefix, node_id))
+                    elif node_id in screening and not step["issues"]:
                         st.button("Configure", key=prefix + "-run-input-" + node_id,
                                   on_click=open_editor, args=(prefix, node_id))
                     elif native and enabled and not basic:
@@ -307,7 +449,10 @@ def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_
                         st.button("Edit scheduler batching", key=f"{prefix}-run-scheduler-batch-{node_id}",
                                   on_click=st.session_state.update, args=({prefix + "-resources-open": True,
                                       scheduler_key: node_id if editor == "step" else None},))
-    unavailable = [plain(row.data["label"]) for row in by_id.values()
+    if not setup and any(row.batch not in {"—", "Native"} for row in rows):
+        st.caption("Inherited sizes follow the parent step. Tool batches can run inside one job. "
+                   "≈ marks an estimate that depends on upstream results.")
+    unavailable = [plain(labels[row.node_id]) for row in by_id.values()
                    if row.selection and row.selection.unavailable and not row.step["issues"]]
     if unavailable:
         st.warning("Preview unavailable for " + ", ".join(unavailable) +

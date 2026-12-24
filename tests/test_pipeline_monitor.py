@@ -125,3 +125,65 @@ _render_pipeline_runs("test", "project", lambda **kwargs: {{"items": [local]}}, 
     assert snapshots[0]["cards"][0]["label"] == "Saved label"
     assert snapshots[0]["cards"][0]["status"] == "Completed"
     assert any("Completed" in item.value for item in app.markdown)
+
+
+def test_repeated_steps_keep_canvas_order_in_results_block_reasons_and_recovery():
+    from mn_molecular_design_studio.pipeline_monitor import monitor_graph, step_reason
+    from mn_molecular_design_studio.pipeline_recovery import recovery_plan
+    from mn_molecular_design_studio.pipeline_run_preview import step_labels
+
+    graph = {"id": "test", "nodes": [{"id": key, "data": {"label": label}} for key, label in (
+        ("late", "Search"), ("early", "Search"), ("results", "Results"))],
+        "edges": [{"source": "early", "target": "late"}, {"source": "late", "target": "results"}]}
+    execution = {"graph_id": "test", "status": "failed", "nodes": {
+        "early": {"status": "completed", "output": {"structure_paths": ["a.pdb"]}},
+        "late": {"status": "failed", "job_run_dir": "child"},
+        "results": {"status": "blocked", "error": "An upstream step failed."}}}
+    cards = monitor_graph("campaign/test", {}, graph, execution)["cards"]
+    labels = {card["id"]: card["label"] for card in cards}
+    assert [card["label"] for card in cards] == ["Search · 2", "Search · 1", "Results"]
+    assert labels == step_labels(graph) == recovery_plan(graph, execution)["labels"]
+    assert "Search · 1" in step_reason(graph, execution, {"id": "results", "status": "blocked"})
+
+
+def test_terminal_run_without_snapshot_stops_waiting(tmp_path):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string(f"""
+from mn_molecular_design_studio.pipeline_run_results_ui import render_monitor
+row = dict(task_group="campaign", run_id="empty", run_dir={str(tmp_path)!r}, status="completed")
+render_monitor(row, {{}}, None, None, "student")
+""").run()
+    assert not app.exception
+    assert "No steps were recorded" in app.info[0].value
+
+
+def test_prediction_inputs_only_show_saved_names_in_paged_details():
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio.pipeline_monitor import monitor_graph
+
+    graph = {"nodes": [{"id": "input", "data": {"label": "Inputs"}}, {"id": "predict"}],
+             "edges": [{"source": "input", "target": "predict"}]}
+    tasks = [{"name": f"Entry {i}_Example", "compound_name": "Example", "protein_sequences": "private"}
+             for i in range(13)] + [{"name": "/private/file"}, None]
+    execution = {"nodes": {
+        "input": {"status": "completed", "output": {"molecule_task": {"compound_set_file": "/private/data"}}},
+        "predict": {"status": "completed", "candidate_count": 75,
+                    "execution_specification": {"effective_parameters": {"tasks": tasks}}}}}
+    monitor = monitor_graph("campaign/run", {}, graph, execution)
+    assert monitor["cards"][-1]["detail"] == "15 sequence–compound pairs · 75 outputs"
+    assert "Example" not in str(monitor) and "private" not in str(monitor)
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_run_results_ui import render_pipeline_steps
+st.session_state["pipeline-run-step-campaign/run"] = "predict"
+render_pipeline_steps("campaign/run", {}, st.session_state.graph, st.session_state.execution, [])
+""")
+    app.session_state.graph = graph
+    app.session_state.execution = execution
+    app.run()
+    assert not app.exception
+    assert "Entry 0 + Example" in app.text[-1].value and "Entry 12" not in app.text[-1].value
+    app.number_input[0].set_value(2).run()
+    assert not app.exception
+    assert app.text[-1].value == "Entry 12 + Example · Input 14 · Input 15"

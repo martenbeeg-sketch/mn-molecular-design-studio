@@ -62,37 +62,18 @@ def request_facts(params):
     return " · ".join(inputs), " · ".join(work), " · ".join(batches)
 
 
+def placement_summary(local=False):
+    return ("This workstation" if local or not config.enabled() else
+            "Automatic · Studio checks permitted workstations and available capacity")
+
+
 def review(*, inputs="", work="", compute="", batches="", local=False, placement=""):
-    placement = placement or ("This workstation" if local or not config.enabled() else
-                 "Automatic · Studio checks permitted workstations and available capacity")
+    placement = placement or placement_summary(local)
     rows = (("Inputs", inputs), ("Requested", work), ("Batching", batches),
             ("Compute", compute), ("Placement", placement))
     lines = "".join(f"<div><strong>{label}</strong><span>{escape(value)}</span></div>"
                     for label, value in rows if value)
     st.html(f'<div class="studio-request-preview" role="status">{lines}</div>')
-
-
-def pipeline_review(rows, *, local=False):
-    """Use the step forecast directly. Downstream and parent counts overlap, so never sum them."""
-    active = [r for r in rows if r.step["status"] != "Disabled"]
-    main = [r for r in active if r.main]
-    inputs = [r.selection.summary for r in active if not r.main and r.selection]
-    if not inputs and main:
-        inputs = [main[0].inputs]
-    resources = list(dict.fromkeys(r.resources for r in main if r.resources))
-    work = [r.work for r in main if r.work and r.work != "—"]
-    batches = list(dict.fromkeys(r.batch for r in main if r.batch and r.batch not in {"—", "Native"}))
-
-    def brief(values):
-        return " · ".join(values[:2]) + (f" · +{len(values)-2} more" if len(values) > 2 else "")
-
-    expected = work[0] if len(main) == len(work) == 1 else quantity(len(main), "processing step")
-    review(inputs=brief(inputs), work=expected if main else "No processing steps yet",
-           compute=brief(resources) or ("See each step" if main else "No compute requested"), local=local,
-           batches=("Per step · " + brief(batches)) if batches else "")
-    if batches:
-        st.caption("A batch is one portion of the input. Steps can use different sizes. "
-                   "Inherited sizes follow the upstream step. Tool batches can run inside one job.")
 
 
 def progress_text(progress):

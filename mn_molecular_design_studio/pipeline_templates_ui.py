@@ -1,0 +1,249 @@
+"""Search and compare portable pipeline templates before creating a draft."""
+from __future__ import annotations
+
+from base64 import b64encode
+from collections import defaultdict
+from graphlib import TopologicalSorter
+from html import escape
+
+import streamlit as st
+
+from . import pipeline_graph as graphs, workspace_controls as controls
+from .pipeline_templates import catalog
+
+
+# Offer a mix of starting points on first visit. Search and categories always
+# use the full catalog, including less frequently used and lab-defined recipes.
+_FEATURED = (
+    "compare_docking_cofolding", "protein_design", "sequence_compound_pairs", "cluster_structures",
+    "unidock_active_learning", "md_analysis", "check_saved_poses", "compare_sequence_folds",
+)
+
+
+def diagram(graph):
+    """Lay out the real wires by dependency depth, independent of canvas pan and zoom."""
+    nodes = {n["id"]: n["data"] for n in graph["nodes"]}
+    parents = {key: set() for key in nodes}
+    for wire in graph["edges"]:
+        if not wire.get("loop_back"):
+            parents[wire["target"]].add(wire["source"])
+    layers, depth = defaultdict(list), {}
+    for key in TopologicalSorter(parents).static_order():
+        depth[key] = max((depth[p] + 1 for p in parents[key]), default=0)
+        layers[depth[key]].append(key)
+
+    width, height = 360, 82
+    step = (width - 12) / len(layers)
+    points = {}
+    for i, layer in layers.items():
+        for j, key in enumerate(layer):
+            points[key] = (6 + step * (i + .5), 12 + 54 * (j + .5) / len(layer))
+
+    title = escape(" · ".join(data["label"] for data in nodes.values()), quote=True)
+    parts = [f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{title}" '
+             'style="width:100%;max-height:90px;display:block" xmlns="http://www.w3.org/2000/svg">',
+             '<rect width="360" height="82" rx="9" fill="#ecf2ef"/>']
+    for wire in graph["edges"]:
+        x, y = points[wire["source"]]
+        u, v = points[wire["target"]]
+        if wire.get("loop_back"):
+            path = f"M{x} {y} V76 H{u} V{v}"
+            style = 'stroke="#c58d42" stroke-dasharray="3 3"'
+        else:
+            mid = (x + u) / 2
+            path = f"M{x} {y} C{mid} {y} {mid} {v} {u} {v}"
+            style = 'stroke="#8aa59b"'
+        parts.append(f'<path d="{path}" fill="none" {style} stroke-width="1.6"/>')
+    max_rows = max(map(len, layers.values()))
+    simple = len(nodes) <= 5 and max_rows == 1
+    branched = 1 < max_rows <= 3 and len(layers) <= 4
+    for key, (x, y) in points.items():
+        data = nodes[key]
+        output = data["kind"] in {"results", "active_results"}
+        color = "#99702d" if output else "#29725d" if not parents[key] else "#6264aa"
+        label = data["label"].split(" · ")[0]
+        if simple or branched:
+            label = "Results" if output else {
+                "target": "Target", "tile_complex_prepare": "Preparation",
+                "docked_pose_source": "Docked poses", "docked_pose_assess": "Assessment",
+                "docked_pose_rank": "MD shortlist",
+                "compound_set_input": "Compounds", "structure_set_input": "Structures",
+                "sequence_set_input": "Partners" if label == "Partner sequences" else "Sequences",
+                "cofold_input": "Molecular inputs", "molecule_source": "Proteins",
+            }.get(data["kind"], label)
+            limit = int((step - 5) / 5.1)
+            short = label if len(label) <= limit else label[:limit - 1] + "…"
+            if branched:
+                # Put the method name on the node itself to avoid crossing
+                # labels and wires when several methods run side by side.
+                w = step - 6
+                parts.append(f'<g><title>{escape(data["label"])}</title>'
+                             f'<rect x="{x-w/2}" y="{y-8}" width="{w}" height="16" rx="4" fill="{color}"/>'
+                             f'<text x="{x}" y="{y+3.4}" font-family="sans-serif" font-size="9.5" '
+                             f'fill="white" text-anchor="middle">{escape(short)}</text></g>')
+                continue
+            parts.append(f'<text x="{x}" y="67" font-family="sans-serif" font-size="10" fill="#213f37" '
+                         f'text-anchor="middle">{escape(short)}</text>')
+        r = 9 if simple else min(7, step * .27, 21 / len(layers[depth[key]]))
+        parts.append(f'<g><title>{escape(data["label"])}</title>'
+                     f'<rect x="{x-r}" y="{y-r}" width="{2*r}" height="{2*r}" rx="{r if not parents[key] else r*.42}" '
+                     f'fill="{color}"/><circle cx="{x}" cy="{y}" r="{r*.32}" fill="white"/></g>')
+    return "".join(parts) + "</svg>"
+
+
+def show_diagram(graph):
+    # Streamlit sanitizes inline SVG. A self-contained image also avoids a
+    # media-server round trip for every card on each filter change.
+    encoded = b64encode(diagram(graph).encode()).decode("ascii")
+    labels = escape(" · ".join(node["data"]["label"] for node in graph["nodes"]), quote=True)
+    st.html(f'<img src="data:image/svg+xml;base64,{encoded}" alt="{labels}" '
+            'style="width:100%;height:90px;display:block;object-fit:contain;background:#ecf2ef;border-radius:9px"/>')
+
+
+def _cards(entries, query, topic, recent):
+    matches = [item for item in entries if item.matches(query, topic)]
+    # Only one design card by default. Searching for a method previews that
+    # method instead of the family's default. Every route is still selectable.
+    grouped = [item for item in matches if item.group]
+    chosen = next((item for item in grouped if item.key == recent), None)
+    if grouped:
+        chosen = chosen or grouped[0]
+    cards = [item for item in matches if not item.group or item == chosen]
+    priority = {key: i for i, key in enumerate(_FEATURED)}
+    cards.sort(key=lambda item: (item.key != recent, item.origin == "Studio",
+                                 priority.get(item.key, len(priority))))
+    return cards, grouped
+
+
+def _include_all_in_search(base):
+    if st.session_state.get(base + "-topic") == "Featured":
+        st.session_state[base + "-topic"] = "All"
+
+
+def gallery(prefix, owner_id, project_id, preset, *, user=None, can_edit_templates=False):
+    entries, errors = catalog(owner_id, project_id, preset, user=user)
+    base = prefix + "-template"
+    origins = [label for label in ("Personal", "Project", "Lab", "Studio")
+               if any(item.origin == label for item in entries)]
+    saved = st.session_state.pop(prefix + "-show-template", None)
+    if st.session_state.pop(base + "-reset", False) or saved:
+        st.session_state[base + "-search"] = ""
+        st.session_state.pop(base + "-topic", None)
+        st.session_state[base + "-origin"] = "All sources"
+    if saved:
+        st.session_state[prefix + "-last-template"] = saved["id"]
+        st.session_state[base + "-origin"] = saved["origin"] if saved["origin"] in origins else "All sources"
+    filters = controls.header(base + "-filters")
+    with filters:
+        if len(origins) > 1:
+            origin = st.selectbox("Show templates from", ["All sources", *origins], key=base + "-origin",
+                                  width=160, label_visibility="collapsed")
+            if origin != "All sources":
+                entries = [item for item in entries if item.origin == origin]
+    recent = st.session_state.get(prefix + "-last-template")
+    all_cards, _ = _cards(entries, "", "All", recent)
+    topics = ["All", "Small molecules", "Proteins", "MD", "Analysis"]
+    if len(all_cards) > len(_FEATURED):
+        topics.insert(0, "Featured")
+    default = "All" if st.session_state.get(base + "-search") else topics[0]
+    with filters:
+        topic = st.segmented_control("Template category", topics,
+                                     format_func=lambda label: f"All · {len(all_cards)}" if label == "All" else label,
+                                     key=base + "-topic", default=default, required=True, wrap=True,
+                                     label_visibility="collapsed")
+        query = controls.search("Find a template", "Search by template, tool or input", base + "-search", width=300,
+                                on_change=_include_all_in_search, args=(base,))
+    cards, routes = _cards(entries, query, "All" if topic == "Featured" else topic, recent)
+    if topic == "Featured":
+        cards = cards[:len(_FEATURED)]
+    if errors:
+        st.warning(f"Could not open {len(errors)} saved {'template' if len(errors) == 1 else 'templates'}. "
+                   "Check the saved steps and connections.")
+    if not cards:
+        if entries:
+            st.info("No templates match. Try another tool name or clear the filters.")
+            st.button("Clear filters", key=base + "-clear", on_click=st.session_state.update,
+                      args=({base + "-topic": "All", base + "-search": "", base + "-origin": "All sources"},))
+        else:
+            st.info("No complete templates in this tool view. Start from inputs or choose another preset.")
+        return
+
+    for index, item in enumerate(cards):
+        if index % 2 == 0:
+            row = st.columns(2)
+        with row[index % 2], st.container(border=True, gap="xsmall"):
+            key = item.key
+            scoped = item.origin in {"Personal", "Project"}
+            if scoped:
+                st.text(item.name)
+            elif st.button(item.name, key=base + "-" + key, type="tertiary",
+                           icon=":material/visibility:", help="Preview the full canvas"):
+                return "preview", item
+            steps = len(item.graph["nodes"])
+            tag = item.origin
+            if item.origin == "Project" and item.mine:
+                tag += " · By you"
+            if key == recent and not saved:
+                tag += " · Recently used"
+            st.caption(f"{tag} · {steps} {'step' if steps == 1 else 'steps'} · {item.level}")
+            show_diagram(item.graph)
+            if item.description:
+                st.write(item.description)
+            sources = " + ".join(n["data"]["label"] for n in item.sources)
+            st.caption("Inputs · " + sources)
+            with st.container(horizontal=True, vertical_alignment="center"):
+                use_key = prefix + "-use-saved-template-" + key if scoped else base + "-use-" + key
+                if st.button("Use template", key=use_key, icon=":material/arrow_forward:"):
+                    return "use", item
+                if scoped or (item.origin == "Lab" and key not in graphs.SHARED_TEMPLATE_STARTERS and not item.group):
+                    if st.button("Copy or share…", key=base + "-copy-" + key, icon=":material/content_copy:",
+                                 type="tertiary", help="Save a separate copy and choose who can use it"):
+                        return "copy", item
+                    if item.mine or (item.origin == "Lab" and can_edit_templates):
+                        if st.button("Remove…", key=base + "-remove-" + key, type="tertiary",
+                                     icon=":material/delete:", help="Remove this template from the gallery"):
+                            return "remove", item
+                if item.group and len(routes) > 1:
+                    with st.popover(f"{len(routes)} methods", icon=":material/account_tree:"):
+                        for group in dict.fromkeys(route.group for route in routes):
+                            st.caption(group)
+                            for route in routes:
+                                if route.group == group:
+                                    label = route.name if route.key != "protein_design" else "RFdiffusion3 · separate evaluation"
+                                    if st.button(label, key=base + "-route-" + route.key, type="tertiary"):
+                                        return "preview", route
+
+
+def confirm_removal(prefix, item, project_id, submit_api):
+    def close():
+        st.session_state.pop(prefix + "-template-removal", None)
+
+    @st.dialog("Remove template?", on_dismiss=close)
+    def dialog():
+        _remove_template(prefix, item, project_id, submit_api, close)
+
+    dialog()
+
+
+def _remove_template(prefix, item, project_id, submit_api, close):
+    st.text(item.name)
+    audience = {"Personal": "your personal gallery", "Project": "the project gallery for all members",
+                "Lab": "the lab gallery for all users"}[item.origin]
+    st.write(f"This removes the template from {audience}. Existing pipelines and results stay unchanged.")
+    remove, cancel = st.columns(2)
+    if cancel.button("Cancel", width="stretch", key=prefix + "-template-cancel-remove"):
+        close()
+        st.rerun()
+    if remove.button("Remove template", type="primary", width="stretch", key=prefix + "-template-confirm-remove"):
+        try:
+            submit_api("/api/v1/pipelines/template-library/remove", {
+                "scope": item.origin.lower(), "template_id": item.key, "expected_revision": item.revision,
+                **({"project_id": project_id} if item.origin == "Project" else {}),
+            })
+        except (ValueError, RuntimeError, OSError, LookupError) as exc:
+            st.error(str(exc))
+            return
+        close()
+        st.session_state[prefix + "-template-reset"] = True
+        st.session_state[prefix + "-library-notice"] = "Template removed. Existing pipelines are unchanged."
+        st.rerun()

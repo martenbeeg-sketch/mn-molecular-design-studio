@@ -8,6 +8,7 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
 from mn_molecular_design_studio import logical_runs, result_operations, result_views
+from mn_molecular_design_studio.pipeline_display import step_labels
 from mn_molecular_design_studio.engine.workflow_engine.core.candidates import candidates_jsonl_path
 from mn_molecular_design_studio.engine.workflow_engine.core.portable_paths import resolve_stored_path
 
@@ -264,6 +265,7 @@ def project_steps(parent_ref, parent, graph, execution, linked=(), *, run_dir=No
     """Return step summaries and, when selected, the step's linked tool and batch results."""
     states = execution.get("nodes") or {}
     order, nodes = _ordered_nodes(graph, states)
+    names = step_labels(graph)
     target_groups = execution.get("target_groups") or []
     labels = {}
     if target_groups:
@@ -288,7 +290,7 @@ def project_steps(parent_ref, parent, graph, execution, linked=(), *, run_dir=No
         count = summary.get("collected_candidate_count")
         target_group, grouped_label = labels.get(node, ("", ""))
         steps.append({
-            "id": node, "label": grouped_label or nodes.get(node, {}).get("label") or summary.get("label") or node,
+            "id": node, "label": grouped_label or names.get(node) or summary.get("label") or node,
             "status": summary.get("status") or ("not_reached" if parent.get("status") in {
                 "cancelled", "canceled", "stopped", "failed", "lost"} else "pending"),
             "ensemble_count": ensemble_count,

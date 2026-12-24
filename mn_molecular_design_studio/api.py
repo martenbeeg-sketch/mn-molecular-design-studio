@@ -1368,6 +1368,53 @@ def _shared_template_editor(user: dict[str, Any] = Depends(_current_user)):
     return user
 
 
+@app.get("/api/v1/pipelines/template-library")
+def pipeline_template_library(scope: str = "personal", project_id: str | None = None,
+                              user: dict[str, Any] = Depends(_current_user)):
+    """Personal and project entries. Lab and Studio entries use shared-templates."""
+    from .pipeline_template_library import entries
+
+    items, errors = _call(entries, user, scope, project_id)
+    return {"items": items, "unavailable": len(errors)}
+
+
+@app.post("/api/v1/pipelines/template-library/{template_id}/use")
+def use_library_template(template_id: str, payload: dict[str, Any] = Body(...),
+                         user: dict[str, Any] = Depends(_current_user)):
+    from .pipeline_template_library import use
+
+    if "scope" not in payload or set(payload) - {"scope", "project_id"}:
+        raise HTTPException(422, "Choose Personal or a current project.")
+    return {"graph": _call(use, user, template_id=template_id, **payload)}
+
+
+@app.post("/api/v1/pipelines/template-library/save")
+def save_library_template(payload: dict[str, Any] = Body(...), user: dict[str, Any] = Depends(_current_user)):
+    from .pipeline_template_library import save
+
+    return _change_library_template(save, user, payload, {"scope", "name", "graph"})
+
+
+@app.post("/api/v1/pipelines/template-library/remove")
+def remove_library_template(payload: dict[str, Any] = Body(...), user: dict[str, Any] = Depends(_current_user)):
+    from .pipeline_template_library import remove
+
+    return _change_library_template(remove, user, payload, {"scope", "template_id", "expected_revision"})
+
+
+def _change_library_template(operation, user, payload, required):
+    from .pipeline_graph import PipelineDraftConflictError
+
+    if not required <= payload.keys() <= required | {"project_id"}:
+        raise HTTPException(422, "Provide the template and its audience.")
+    try:
+        return operation(user, **payload)
+    except PipelineDraftConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (OSError, ValueError, TypeError, LookupError) as exc:
+        raise _http_error(exc) from exc
+
+
 @app.get("/api/v1/pipelines/shared-templates")
 def shared_pipeline_templates(user: dict[str, Any] = Depends(_current_user)):
     from mn_molecular_design_studio.pipeline_graph import list_shared_pipeline_templates

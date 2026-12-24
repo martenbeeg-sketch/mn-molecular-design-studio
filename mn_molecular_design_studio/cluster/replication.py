@@ -18,7 +18,7 @@ from contextvars import ContextVar
 
 from . import config
 from .. import workshop_identity
-from .. import browser_reviews, browser_shortlist_sync as shortlists
+from .. import browser_reviews, browser_shortlist_sync as shortlists, pipeline_template_sync as templates
 from .result_history import LABEL_FEATURE, LABEL_KIND, migrate_local_labels, valid_target, validate_label_record
 from .store import Store, encoded
 
@@ -290,13 +290,15 @@ class Replica:
 
     def export(self, since=0, limit=500, *, include_molecular=True, include_review_annotations=True, include_entity_names=True,
                include_entity_properties=True, include_openmm_protocols=True, include_result_labels=True,
-               include_shortlists=True):
+               include_shortlists=True, include_templates=True):
         if type(since) is not int or since < 0 or type(limit) is not int or not 1 <= limit <= 500:
             raise ValueError("Invalid synchronization cursor.")
         if type(include_molecular) is not bool:
             raise ValueError("Invalid Molecular Database sharing setting.")
         if type(include_shortlists) is not bool:
             raise ValueError("Invalid shortlist sharing setting.")
+        if type(include_templates) is not bool:
+            raise ValueError("Invalid template sharing setting.")
         if type(include_review_annotations) is not bool:
             raise ValueError("Invalid human review sharing setting.")
         if type(include_entity_names) is not bool:
@@ -315,6 +317,8 @@ class Replica:
             excluded.add(OPENMM_PROTOCOL_KIND)
         if not include_result_labels:
             excluded.add(LABEL_KIND)
+        if not include_templates:
+            excluded.add(templates.KIND)
         if not include_molecular or not include_shortlists:
             excluded.update((shortlists.KIND, browser_reviews.KIND))
         with self.db() as db:
@@ -398,7 +402,8 @@ class Replica:
                 key, kind, author, counter, value = (record[k] for k in ('key','kind','author','counter','value'))
                 kinds = IDENTITY_KINDS | {'job', 'scientific_lineage_page', 'molecule_group', 'molecule_entry',
                                           'external_library', 'complex_review_annotation', 'entity_name',
-                                          OPENMM_PROTOCOL_KIND, LABEL_KIND, shortlists.KIND, browser_reviews.KIND}
+                                          OPENMM_PROTOCOL_KIND, LABEL_KIND, shortlists.KIND, browser_reviews.KIND,
+                                          templates.KIND}
                 if (author not in known or kind not in kinds or not isinstance(key, str)
                         or not key.startswith(kind + ':') or len(key) > 300
                         or type(counter) is not int or not 0 < counter < 2**62):
@@ -538,6 +543,9 @@ class Replica:
 
     def _apply(self, kind, key, value, author, *, molecule_connection=None):
         identifier = key.split(':', 1)[1]
+        if kind == templates.KIND:
+            templates.validate(key, value)
+            return
         if kind == shortlists.KIND:
             shortlists.validate(key, value)
             return
@@ -743,6 +751,7 @@ def sync_peer(peer, snapshot, jobs=None):
     flush_member_removals(peer)
     replica = Replica()
     migrate_local_labels(replica)
+    templates.migrate_local(replica)
     share_molecular_database = config.load().get("share_molecular_database", True)
     if share_molecular_database:
         from mn_molecular_design_studio.molecular_database_peer import capture
@@ -756,6 +765,7 @@ def sync_peer(peer, snapshot, jobs=None):
     for offset in range(0, max(1, len(job_rows)), 1000):
         response = transport.node_request('/peer/hello', {
             'node_id': config.identity(), 'snapshot': snapshot,
+            'check_templates': not state.get(templates.FEATURE) and templates.enabled(),
             'reference_probes': Store().reference_probes(),
             'jobs': job_rows[offset:offset + 1000],
         }, method='POST', base_url=peer['url'], timeout=45)
@@ -799,11 +809,22 @@ def sync_peer(peer, snapshot, jobs=None):
     supports_openmm_protocols = OPENMM_PROTOCOL_FEATURE in response.get("replication_features", [])
     supports_result_labels = LABEL_FEATURE in response.get("replication_features", [])
     supports_shortlists = share_molecular_database and shortlists.FEATURE in response.get("replication_features", [])
+    supports_templates = templates.enabled() and templates.FEATURE in response.get("replication_features", [])
+    if supports_templates and "first_template_seq" in response:
+        # A previous release may have advanced its pull cursor past records it
+        # couldn't request. Catch up without replaying the entire lab history.
+        first = response["first_template_seq"]
+        if type(first) is int and first > 0:
+            for name in state:
+                if name.startswith("pull") and type(state[name]) is int:
+                    state[name] = min(state[name], first - 1)
+        state[templates.FEATURE] = True
     # Keep unfiltered cursors parked for peers that haven't upgraded yet.
     # Otherwise a skipped edit or clear could be lost when support arrives.
     for supported, suffix in ((supports_openmm_protocols, "_without_openmm_protocols"),
                               (supports_result_labels, "_without_result_labels"),
-                              (supports_shortlists, "_without_shortlists")):
+                              (supports_shortlists, "_without_shortlists"),
+                              (supports_templates, "_without_templates")):
         if not supported:
             state.setdefault(cursor_name + suffix, state[cursor_name])
             state.setdefault(pull_cursor_name + suffix, state[pull_cursor_name])
@@ -824,6 +845,7 @@ def sync_peer(peer, snapshot, jobs=None):
             include_openmm_protocols=supports_openmm_protocols,
             include_result_labels=supports_result_labels,
             include_shortlists=supports_shortlists,
+            include_templates=supports_templates,
         )
         if page['records']:
             transport.node_request('/peer/records', {'records':page['records']}, method='POST', base_url=peer['url'], timeout=15)
@@ -841,6 +863,7 @@ def sync_peer(peer, snapshot, jobs=None):
             + ("&include_openmm_protocols=true" if supports_openmm_protocols else "")
             + ("&include_result_labels=true" if supports_result_labels else "")
             + ("&include_shortlists=true" if supports_shortlists else "")
+            + ("&include_templates=true" if supports_templates else "")
             + f"&limit={replication_page_size}",
             base_url=peer['url'], timeout=15,
         )

@@ -636,6 +636,9 @@ def render_target_editor(
                 sequence = "".join(PDB_RESIDUE_CODES.get(residue.upper(), residue if len(residue) == 1 else "X")
                                    for _, residue in entries)
                 st.code(f">{chain} · {len(sequence)} aa\n{sequence}", language=None)
+    elif source.path.parent.name == "database_structures" and re.fullmatch(r"[a-f0-9]{64}", source.path.stem):
+        name = source.name if source.name and source.name != source.path.stem else label
+        st.success(f"{name} loaded · {'mmCIF' if is_mmcif else 'PDB'}")
     else:
         st.success(f"{source.name or label} loaded · {source.path.name}")
     chain_suffix = "-prefer-target-chain-b" if prefer_chain_b else ""

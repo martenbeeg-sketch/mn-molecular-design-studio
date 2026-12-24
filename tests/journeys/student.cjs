@@ -93,6 +93,19 @@ async function layout(browser) {
     await navigate("pipelines", "Pipelines");
     await text("Row cleanup").waitFor();
     assert.doesNotMatch(await main().innerText(), /Capabilities/);
+    await exact("Runs", main()).click();
+    await ready();
+    // Click through the read-only React Flow pane using normal browser hit testing.
+    const prediction = canvas().getByRole("button", { name: /Predictions · Completed · 4 sequence–compound pairs · 20 outputs/ });
+    await prediction.click();
+    const inspector = page.getByRole("dialog", { name: "Step details" });
+    await text("First + sample_A", inspector).waitFor();
+    await text("Second + sample_B", inspector).waitFor();
+    await page.keyboard.press("Escape");
+    await inspector.waitFor({ state: "hidden" });
+    await button("Open results").click();
+    await text("Back to pipeline runs").waitFor();
+    console.log("PASS student run monitor, recorded pairs and Results handoff");
     console.log("PASS Compact student layout and Full student permissions");
 }
 
@@ -228,6 +241,7 @@ async function navigateAfterClose() {
     await ready();
     await navigate("pipelines", "Pipelines");
     await text("Capabilities").waitFor();
+    await ready();
     await choose("View", "Compact");
     assert.doesNotMatch(await main().innerText(), /Row cleanup|Capabilities/);
     await page.setViewportSize({ width: 390, height: 850 });

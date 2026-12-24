@@ -5,6 +5,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
+from mn_molecular_design_studio import pipeline_display
 from mn_molecular_design_studio.pipeline_graph import NODE_CATALOG, PipelineIssue, inspect_graph, is_screening_graph
 from mn_molecular_design_studio.pipeline_molecule_inputs import (
     molecular_task, sequence_collection, structure_collection, target_sequence_source,
@@ -71,9 +72,15 @@ class PipelineReview:
         return self.plan is not None and not self.issues
 
 
+def step_labels(graph):
+    """Keep repeated steps numbered as on the canvas even if the run order differs."""
+    return pipeline_display.step_labels(graph, NODE_CATALOG)
+
+
 def _input_routes(graph, nodes):
     """Describe each port once, including configured fallbacks and disabled wires."""
     routes = {}
+    labels = step_labels(graph)
     for node_id, data in nodes.items():
         routes[node_id] = {
             port.get("id", "in"): {
@@ -90,7 +97,7 @@ def _input_routes(graph, nodes):
                        if p["id"] == edge.get("sourceHandle", "out")), None)
         if output:
             port["sources"].append({
-                "id": edge["source"], "label": upstream["label"], "output": output["label"],
+                "id": edge["source"], "label": labels[edge["source"]], "output": output["label"],
                 "handle": output["id"], "type": output["type"], "enabled": upstream.get("enabled", True),
                 "feedback": bool(edge.get("loop_back")),
             })
@@ -274,6 +281,8 @@ def _selection(labels, unit, *, source=""):
     labels = tuple(labels)
     count = len(labels)
     summary = f"{count:,} {unit}{'' if count == 1 else 's'}"
+    if source and source.endswith(" · " + summary):
+        return Selection(source, labels)
     return Selection(f"{summary} · {source}" if source else summary, labels)
 
 
@@ -362,15 +371,7 @@ def _prediction_selection(kind, params, inputs, name, read_path):
     request = node_request(kind, params, source, name)["parameters"]
     tasks = request.get("tasks")
     if tasks:
-        labels = []
-        for task in tasks:
-            label = task["name"]
-            compound = task.get("compound_name")
-            if compound and label.endswith(f"_{compound}"):
-                label = f"{label.removesuffix(f'_{compound}')} + {compound}"
-            elif label == "cofold_task":
-                label = compound or "Configured molecules"
-            labels.append(label)
+        labels = [pipeline_display.prediction_label(task) or "Prediction input" for task in tasks]
         unit = "sequence–compound pair" if source["molecule_task"].get("compound_set_file") else "prediction input"
         selection = _selection(labels, unit)
         samples = request["samples"]
@@ -436,6 +437,8 @@ def run_input_preview(plan, *, read_path, expand_predictions, steps=None, names=
             selection = Selection("Input details are unavailable in this preview. Check the source or step settings.",
                                   unavailable=True)
 
+        if steps and steps[node_id]["issues"] and not connections and (not selection or selection.unavailable):
+            selection = Selection(steps[node_id]["issues"][0])
         if selection and len(spec["outputs"]) == 1 and (output or not connections or data.get("retained_run_dir")):
             outputs[node_id] = {spec["outputs"][0]["id"]: (output, selection)}
         if kind in {"results", "active_results"}:

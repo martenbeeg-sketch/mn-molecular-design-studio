@@ -3024,6 +3024,11 @@ def _render_workflow_setup() -> None:
 
 
 def _render_pipelines() -> None:
+    # Keep setup and the submitted run views on the same revision in editable checkouts.
+    for module in ("pipeline_display", "pipeline_run_preview", "pipeline_execution_review", "calculation_ui",
+                   "pipeline_run_review_ui",
+                   "pipeline_run_results", "pipeline_monitor", "pipeline_recovery", "pipeline_run_results_ui"):
+        reload_on_change(importlib.import_module("mn_molecular_design_studio." + module))
     from mn_molecular_design_studio import pipeline_node_ui, pipeline_graph_ui
     from mn_molecular_design_studio.cluster.service import shared_jobs
     reload_on_change(pipeline_node_ui)
@@ -6099,8 +6104,8 @@ def _render_job_details() -> None:
                 except (OSError, ValueError, sqlite3.Error, transport.ClusterUnavailable):
                     pass
             render_pipeline_steps(reference, job, saved_graph, execution, linked, run_dir=run_dir, user_id=CURRENT_USER["id"])
-            labels = {node["id"]: (node.get("data") or {}).get("label") or node["id"]
-                      for node in saved_graph.get("nodes", [])}
+            from mn_molecular_design_studio.pipeline_display import step_labels
+            labels = step_labels(saved_graph)
             for node_id, state in states.items():
                 workers = state.get("worker_nodes") or []
                 if workers:
@@ -6396,11 +6401,12 @@ def _render_job_details() -> None:
 
         from mn_molecular_design_studio.result_presentation import render_workflow_results_summary
         render_workflow_results_summary(run_dir)
-        from mn_molecular_design_studio.binder_results_ui import render_binder_outcomes
+        from mn_molecular_design_studio import binder_results_ui
+        reload_on_change(binder_results_ui)
         from mn_molecular_design_studio.job_catalog import get_job_access_record
         result_identity = get_job_access_record(str(job.get("task_group") or ""), run_id) or {}
         no_final_candidates = str(job.get("tool")) == "visual_pipeline" and not result_candidates
-        has_binder_outcomes = not no_final_candidates and render_binder_outcomes(
+        has_binder_outcomes = not no_final_candidates and binder_results_ui.render_binder_outcomes(
             {**job, **result_identity}, result_candidates, CURRENT_USER,
             inputs=input_payload, key=f"binder-outcomes-{run_id}",
         )

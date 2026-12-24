@@ -52,23 +52,40 @@ def graph_structure_names(graph, project_id):
     return structure_names(paths, project_id)
 
 
-def protein_choice(user, project_id, key):
+def protein_choice(user, project_id, key, *, require_structure=False):
     """Use exactly the chosen memberships when the user confirms this draft."""
     from mn_molecular_design_studio.database_selections import freeze_protein_selection, selected_members
-    from mn_molecular_design_studio.dataset_picker import choose
+    from mn_molecular_design_studio.dataset_picker import choose, pick_members
 
     if not user or not project_id:
         st.info("Choose a project to select dataset members.")
         return None
     database = library()
-    rows = choose("protein", "Proteins and complexes", key=key+"-proteins", user=user,
-                  project_id=project_id, multiple=True, database=database)
+    # Choose the exact coordinate version in the shared structure picker.
+    # Resolve its file only on Save, after checking membership again.
+    picker = dict(key=key+"-proteins", user=user, project_id=project_id, multiple=True, database=database)
+    if require_structure:
+        try:
+            rows, _ = pick_members("structure", "Protein structures for Foldseek", **picker)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            st.error(f"Could not open Datasets. {exc}")
+            return None
+    else:
+        rows = choose("protein", "Proteins and complexes", **picker)
     if not rows:
         return None
     groups = {row["molecule_id"]: row["group_id"] for row in rows}
     if len(groups) != len(rows):
-        st.warning("Choose each molecule from just one dataset for this selection.")
+        st.warning("Choose only one structure version per protein." if require_structure else
+                   "Choose each molecule from just one dataset for this selection.")
         return None
+    if require_structure:
+        if any(not any(c["type"] == "protein" for c in row["components"]) for row in rows):
+            st.warning("Choose structures containing a protein for Foldseek.")
+            return None
+        structures = {row["molecule_id"]: row["structure_id"] for row in rows}
+        return lambda: str(freeze_protein_selection(database, user, list(groups), project_id,
+                                                    memberships=groups, structures=structures))
     try:
         records = selected_members(database, user, list(groups), project_id, groups)
     except (PermissionError, ValueError, OSError) as exc:

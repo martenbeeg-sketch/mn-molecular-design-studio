@@ -1,6 +1,7 @@
 """Compact, read-only views over the submitted graph and recorded job receipts."""
 from collections import Counter
 
+from mn_molecular_design_studio.pipeline_display import recorded_predictions, step_labels
 from mn_molecular_design_studio.pipeline_run_results import project_steps
 
 DONE = {"completed", "succeeded", "cached"}
@@ -67,11 +68,11 @@ def _work(state, step, sources):
         return "Molecular inputs", None
     if step["status"] in QUIET:
         return _recorded_reason(state) or "View reason", None
-    tasks = ((state.get("execution_specification") or {}).get("effective_parameters") or {}).get("tasks")
+    tasks, noun = recorded_predictions(state, sources)
     structures = [v.get("structure_paths") for v in sources if v.get("structure_paths")]
     counts = []
-    if isinstance(tasks, list) and tasks:
-        counts.append(_quantity(len(tasks), "input"))
+    if tasks:
+        counts.append(_quantity(len(tasks), noun))
     elif len(structures) == 1:
         counts.append(_quantity(len(structures[0]), "structure"))
     if value := _output_count(step):
@@ -97,12 +98,19 @@ def step_reason(graph, execution, step):
     if nodes.get(step["id"], {}).get("params", {}).get("sequence_stage") == "soluble_optimization" and not (
             nodes[step["id"]]["params"].get("optimization_enabled")):
         return "Optimization was disabled. The input sequences were kept."
+    labels = step_labels(graph)
+    if status == "blocked":
+        failed = [labels.get(e["source"], e["source"]) for e in graph.get("edges") or []
+                  if e.get("target") == step["id"] and not e.get("loop_back")
+                  and ((execution.get("nodes") or {}).get(e["source"]) or {}).get("status") == "failed"]
+        if failed:
+            return "This step is blocked because " + ", ".join(dict.fromkeys(failed)) + " failed."
     for edge in graph.get("edges") or []:
         if edge.get("loop_back") or edge.get("target") != step["id"]:
             continue
         key = edge["source"]
         source = (execution.get("nodes") or {}).get(key) or {}
-        label = nodes.get(key, {}).get("label") or key
+        label = labels.get(key, key)
         if source.get("status") in ISSUES | QUIET:
             return f"Upstream step {label} was {status_label(source['status']).lower()}."
         output = source.get("output") or {}

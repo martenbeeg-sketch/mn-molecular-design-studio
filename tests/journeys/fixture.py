@@ -66,9 +66,22 @@ def main():
     failed = example("ligand", "check-inputs", tool="rosetta_ligand", workflow="ligand.docking.rosetta_ligand",
                      status="failed", success=False)
     (failed / "stdout.log").write_text("Example input problem")
-    for folder in (failed, run):
+    pipeline = example("campaign", "pair-exercise", tool="visual_pipeline", workflow="visual_pipeline")
+    graph = {"nodes": [{"id": "source", "data": {"label": "Molecular inputs"}},
+                       {"id": "prediction", "data": {"label": "Predictions"}}],
+             "edges": [{"source": "source", "target": "prediction"}]}
+    tasks = [{"name": f"{seq}_{compound}", "compound_name": compound}
+             for seq in ("First", "Second") for compound in ("sample_A", "sample_B")]
+    execution = {"nodes": {
+        "source": {"status": "completed", "output": {"molecule_task": {"compound_set_file": "saved.json"}}},
+        "prediction": {"status": "completed", "candidate_count": 20,
+                       "execution_specification": {"effective_parameters": {"tasks": tasks}}},
+    }}
+    (pipeline / "graph_snapshot.json").write_text(json.dumps(graph))
+    (pipeline / "graph_execution.json").write_text(json.dumps(execution))
+    for folder in (failed, run, pipeline):
         metadata = folder / "metadata.json"
-        record = dict(json.loads(metadata.read_text()), run_id=folder.name, success=folder == run,
+        record = dict(json.loads(metadata.read_text()), run_id=folder.name, success=folder != failed,
                       created_at="2026-01-01T10:00:00+00:00", updated_at="2026-01-01T10:10:00+00:00")
         if folder == failed:
             record["worker_error"] = "Review the selected input file."
