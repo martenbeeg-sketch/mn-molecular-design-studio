@@ -105,6 +105,46 @@ _show_pipeline_resources("test", "owner", None, None, level=st.session_state["le
     assert any("native collection" in c.value for c in app.caption)
 
 
+def test_pipeline_settings_save_fixed_design_and_time_budgets(tmp_path, monkeypatch):
+    from mn_molecular_design_studio.pipeline_graph import get_shared_pipeline_template
+
+    monkeypatch.setenv("MDS_CLUSTER_HOME", str(tmp_path / "cluster"))
+    draft = get_shared_pipeline_template("protein_design_rfd4_openbind_cuda")["graph"]
+    generator = next(node for node in draft["nodes"] if node["data"]["kind"] == "rfd4_engine_cuda")
+    original = generator["data"]["params"]
+    resource_key = "test-" + draft["id"]
+    count_key = f"{resource_key}-{generator['id']}-fixed-budget"
+    app = AppTest.from_string('''
+from mn_molecular_design_studio.pipeline_graph_ui import _show_pipeline_resources
+_show_pipeline_resources("test", "owner", None, None)
+''')
+    app.session_state["test-graph"] = draft
+    app.session_state["test-resources-open"] = True
+    app.run()
+    assert not app.exception
+    assert not any(field.key == resource_key + "-resources-time-duration-minutes" for field in app.number_input)
+    app.number_input(key=f"{count_key}-{original['num_designs']}-num_designs").set_value(3).run()
+    app.checkbox(key=resource_key + "-resources-sharded").set_value(True).run()
+    app.number_input(key=resource_key + "-resources-time-duration-minutes").set_value(1.5).run()
+    assert app.session_state["test-graph"] == draft
+
+    app.button(key=resource_key + "-resources-apply").click().run()
+    assert not app.exception
+    saved = app.session_state["test-graph"]
+    assert saved["candidate_execution"]["max_runtime_seconds"] == 90
+    saved_generator = next(node for node in saved["nodes"] if node["id"] == generator["id"])
+    assert saved_generator["data"]["params"] == {**original, "num_designs": 3}
+    assert saved["edges"] == draft["edges"]
+    assert "shared_campaign" not in saved
+
+    app.session_state["test-resources-open"] = True
+    app.run()
+    app.number_input(key=f"{count_key}-3-num_designs").set_value(2).run()
+    app.button(key=resource_key + "-resources-cancel").click().run()
+    assert not app.exception
+    assert app.session_state["test-graph"] == saved
+
+
 def test_compact_prediction_keeps_saved_values_and_required_terms(monkeypatch):
     from mn_molecular_design_studio import pipeline_prediction_ui as ui
 
