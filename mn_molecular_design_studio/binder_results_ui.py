@@ -6,7 +6,7 @@ import sqlite3
 
 import streamlit as st
 
-from mn_molecular_design_studio.binder_result_evidence import binder_outcomes, binder_results
+from mn_molecular_design_studio.binder_result_evidence import binder_candidate, binder_outcomes, binder_results
 
 
 _DATABASE_LABELS = {
@@ -49,16 +49,29 @@ def analysis_models(row):
 
 
 def render_binder_outcomes(job, candidates, user, *, inputs=None, digests=None, database=None, key="binder"):
-    if not binder_results(job, candidates, inputs):
+    total = len(candidates)
+    if job.get("tool") == "visual_pipeline" and not binder_results(job, (), inputs):
+        # A mixed graph can collect predictions, scores and sequence designs together.
+        # When only individual rows provide binder evidence, scope this panel to those rows.
+        candidates = [row for row in candidates if binder_candidate(row)]
+        if not candidates:
+            return False
+    elif not binder_results(job, candidates, inputs):
         return False
-    with st.expander("Binder design outcomes", expanded=True):
+    mixed = len(candidates) < total
+    title = (f"Candidates with binder information · {len(candidates):,} of {total:,}"
+             if mixed else "Binder design outcomes")
+    with st.expander(title, expanded=not mixed):
         if not candidates:
             st.info("No candidate records were published for this run.")
             return True
         if database is None:
             from mn_molecular_design_studio.data_browser import ReadOnlyLibrary
             database = ReadOnlyLibrary()
-        st.caption(f"{len(candidates):,} recorded candidates")
+        if mixed:
+            st.caption("This table shows only candidates with binder information. Open Steps to review all branches.")
+        else:
+            st.caption(f"{len(candidates):,} recorded candidates")
         page_size = 50
         pages = math.ceil(len(candidates) / page_size)
         page = st.selectbox("Candidate page", range(1, pages + 1), key=key + "-page") if pages > 1 else 1

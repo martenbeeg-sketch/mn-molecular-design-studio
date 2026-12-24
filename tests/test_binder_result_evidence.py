@@ -165,3 +165,25 @@ render_binder_outcomes(job, [], user, digests={}, key="empty")
         "Database": "Structure unverified", "BinderScope": "—",
     }
     assert "No candidate records" in app.info[0].value
+
+
+def test_mixed_pipeline_limits_binder_panel_to_rows_with_evidence(api_data):
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_string("""
+from mn_molecular_design_studio.binder_results_ui import render_binder_outcomes
+job = {"tool": "visual_pipeline", "run_id": "fixture"}
+rows = [{"candidate_id": "prediction", "source_tool": "boltz2"},
+        {"candidate_id": "design", "source_tool": "esm_if1", "stage": "sequence_design",
+         "binder_sequence": "ACD", "binder_chains": ["A"], "target_chains": ["B"]},
+        {"candidate_id": "score", "source_tool": "tmol"}]
+user = {"id": "fixture-owner", "role": "student"}
+render_binder_outcomes(job, rows, user, digests={}, key="mixed")
+assert not render_binder_outcomes(job, rows[:1], user, digests={}, key="plain")
+render_binder_outcomes(job, rows, user, inputs={"params": {"task": "protein_binder"}}, digests={}, key="explicit")
+""").run()
+    assert not app.exception
+    assert app.expander[0].label == "Candidates with binder information · 1 of 3"
+    assert app.dataframe[0].value["Design"].tolist() == ["design"]
+    assert app.expander[1].label == "Binder design outcomes"
+    assert app.dataframe[1].value["Design"].tolist() == ["prediction", "design", "score"]

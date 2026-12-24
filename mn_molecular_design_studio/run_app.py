@@ -6401,11 +6401,12 @@ def _render_job_details() -> None:
 
         from mn_molecular_design_studio.result_presentation import render_workflow_results_summary
         render_workflow_results_summary(run_dir)
-        from mn_molecular_design_studio.binder_results_ui import render_binder_outcomes
+        from mn_molecular_design_studio import binder_results_ui
+        reload_on_change(binder_results_ui)
         from mn_molecular_design_studio.job_catalog import get_job_access_record
         result_identity = get_job_access_record(str(job.get("task_group") or ""), run_id) or {}
         no_final_candidates = str(job.get("tool")) == "visual_pipeline" and not result_candidates
-        has_binder_outcomes = not no_final_candidates and render_binder_outcomes(
+        has_binder_outcomes = not no_final_candidates and binder_results_ui.render_binder_outcomes(
             {**job, **result_identity}, result_candidates, CURRENT_USER,
             inputs=input_payload, key=f"binder-outcomes-{run_id}",
         )
