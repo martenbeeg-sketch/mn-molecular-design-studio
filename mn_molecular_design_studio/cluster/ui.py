@@ -3671,12 +3671,14 @@ def render_job(reference, user, token, submit, *, projects=()):
                 outputs = (data.get("result") or {}).get("outputs") or {}
                 graph = ((data.get("input") or {}).get("params") or {}).get("graph") or {}
                 execution = {"nodes": outputs.get("pipeline_nodes") or {},
+                             "shared_campaign": outputs.get("shared_campaign"),
+                             "comparison_status": outputs.get("comparison_status"),
                              "target_groups": outputs.get("target_groups") or []}
                 if view == "Steps":
                     from mn_molecular_design_studio.pipeline_run_results_ui import origin_links, render_pipeline_steps
                     directory = (data.get("job") or {}).get("run_dir")
                     origin_links(reference, graph, row.get("project_id"), user["id"])
-                    render_pipeline_steps(reference, row, graph, execution, [],
+                    render_pipeline_steps(reference, row, graph, execution, [], history=data.get("pipeline_history"),
                                           run_dir=Path(directory) if directory else None, user_id=user["id"])
                     return
                 md_batch_analyses = [report for report in outputs.get("md_analyses", []) if report.get("pipeline_batch_id")]

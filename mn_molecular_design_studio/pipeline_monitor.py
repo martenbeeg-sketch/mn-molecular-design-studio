@@ -66,13 +66,16 @@ def campaign_diagnostics(report):
     return " · ".join(parts)
 
 
-def _campaign_goal(report, stop):
+def _campaign_goal(report, stop, validated_count):
     if report.get("objective_type") == "time":
         return "Timed campaign", None
     generated = report.get("objective_type") == "generated"
     heading = "Generated" if generated else ("Passing results" if stop else "Unique passes")
     count = _count(report.get("objective_count"),
                    report.get("generated_designs" if generated else "unique_accepted"))
+    if validated_count is not None:
+        count = validated_count
+        heading = "Passed validation"
     target = _count(report.get("objective_target"), report.get("generated_target" if generated else "accepted_target"),
                     stop.get("passing_design_target"))
     if count is not None and target:
@@ -120,7 +123,8 @@ def campaign_progress(execution, run_status):
         # Older runs store their final report on the stop step. Ignore copies
         # passed through downstream outputs, which would count it more than once.
         stop = next((state["campaign_stop"] for state in (execution.get("nodes") or {}).values()
-                     if isinstance(state, dict) and isinstance(state.get("campaign_stop"), dict)), {})
+                     if isinstance(state, dict) and isinstance(state.get("campaign_stop"), dict)
+                     and state["campaign_stop"].get("campaign_summary")), {})
         report = stop.get("campaign_summary")
         if not isinstance(report, dict) or not report:
             return None
@@ -141,7 +145,12 @@ def campaign_progress(execution, run_status):
 
     # Evaluation decisions, distinct results and active jobs have different
     # denominators. Never infer pending or rejected counts by subtraction.
+    validated_count = None
     if stop:
+        if (not generated and not clock and stop.get("unique_accepted") is False
+                and report.get("acceptance_level") == "validated"
+                and _count(report.get("objective_count"), report.get("unique_accepted")) is None):
+            validated_count = _count(report.get("validated_accepted_candidates"), counters.get("validated_accepted_candidates"))
         fields = [("Generated", "generated_candidates"), ("Passed validation", "validated_accepted_candidates"),
                   ("Rejected", "rejected_candidates"), ("Awaiting validation", "pending_validation_candidates")]
     elif generated:
@@ -156,13 +165,16 @@ def campaign_progress(execution, run_status):
         fields.append(("Active validations", "validations_active"))
     details = []
     for label, key in fields:
+        if key == "validated_accepted_candidates" and validated_count is not None:
+            continue
         value = _count(report.get(key), counters.get(key))
         if value is not None:
             details.append(f"{label} {value:,}")
 
-    heading, fraction = _campaign_goal(report, stop)
+    heading, fraction = _campaign_goal(report, stop, validated_count)
     limits = _campaign_limits(report, counters, stop, final)
-    return dict(heading=heading, fraction=fraction, badge=badge, color=color, details=details, limits=limits)
+    return dict(heading=heading, fraction=fraction, badge=badge, color=color, details=details, limits=limits,
+                linked=bool(stop.get("from_linked_job")))
 
 
 def _output_count(step):

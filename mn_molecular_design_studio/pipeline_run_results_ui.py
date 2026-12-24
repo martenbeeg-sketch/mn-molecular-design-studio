@@ -360,9 +360,16 @@ def _campaign_card(execution, status):
             st.write(" · ".join(report["details"]))
         if report["limits"]:
             st.caption(" · ".join(report["limits"]))
+        if report["linked"]:
+            st.caption("Source · Linked job report")
 
 
-def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_dir=None, user_id=None):
+def render_pipeline_steps(parent_ref, parent, graph, execution, linked, *, run_dir=None, user_id=None, history=None):
+    from .pipeline_history import read_history, with_history
+
+    if not parent_ref.startswith("cluster:"):
+        history = read_history(parent, execution, run_dir)
+    execution = with_history(execution, history)
     _campaign_card(execution, parent.get("status"))
     key = f"pipeline-run-step-{parent_ref}"
     view = pipeline_run_results.project_steps(parent_ref, parent, graph, execution, linked,
@@ -627,6 +634,7 @@ def render_monitor(row, graph, component, diagnostics, user_id, submit_api=None,
     from mn_molecular_design_studio.engine.workflow_engine.core.jobs import read_json_raw
     from mn_molecular_design_studio.logical_runs import TERMINAL
     from mn_molecular_design_studio.pipeline_monitor import monitor_graph
+    from mn_molecular_design_studio.pipeline_history import read_history, with_history
 
     directory = Path(row["run_dir"])
     reference = _job_details_reference(row)
@@ -637,6 +645,7 @@ def render_monitor(row, graph, component, diagnostics, user_id, submit_api=None,
     @st.dialog("Step details", width="large")
     def inspect(step_id):
         execution = read_json_raw(directory / "graph_execution.json")
+        execution = with_history(execution, read_history(row, execution, directory))
         view = pipeline_run_results.project_steps(reference, row, graph, execution, linked, run_dir=directory,
                                                   step_id=step_id)
         if not view.get("step"):
@@ -656,12 +665,13 @@ def render_monitor(row, graph, component, diagnostics, user_id, submit_api=None,
         if current != row.get("status") or (not graph.get("nodes") and
                                            read_json_raw(directory / "graph_snapshot.json").get("nodes")):
             st.rerun(scope="app")
-        monitor = monitor_graph(reference, {**row, "status": current}, graph, execution, linked)
+        display = with_history(execution, read_history(row, execution, directory))
+        monitor = monitor_graph(reference, {**row, "status": current}, graph, display, linked)
         if st.session_state.get("pipeline-recovery-notice") == row.get("run_id") and row.get("run_id"):
             st.session_state.pop("pipeline-recovery-notice")
             st.success("Recovery queued. Successful work stays with this run.")
         recovery_controls({**row, "status": current}, graph, execution, user_id, submit_api, can_submit=can_submit)
-        _campaign_card(execution, current)
+        _campaign_card(display, current)
         if not monitor["cards"]:
             if current in TERMINAL:
                 st.info("No steps were recorded for this run. Open results to review its files and logs.")

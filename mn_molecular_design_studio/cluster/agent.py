@@ -759,6 +759,13 @@ class Agent:
                 response = inspect_job(ref, include_hidden=True, include_candidates=True)
                 response["results"] = saved_job_results(response)
                 response.pop("candidates")
+                if response["job"].get("tool") == "visual_pipeline":
+                    from mn_molecular_design_studio.pipeline_history import read_history
+                    outputs = (response.get("result") or {}).get("outputs") or {}
+                    execution = {"nodes": outputs.get("pipeline_nodes") or {},
+                                 "shared_campaign": outputs.get("shared_campaign")}
+                    if history := read_history(response["job"], execution, response["job"].get("run_dir")):
+                        response["pipeline_history"] = history
                 from mn_molecular_design_studio.binder_result_evidence import binder_results, structure_digests
                 candidates = response["results"].get("candidates") or []
                 if binder_results(response["job"], candidates, response.get("input")):
