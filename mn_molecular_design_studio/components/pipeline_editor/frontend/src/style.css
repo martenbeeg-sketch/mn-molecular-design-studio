@@ -585,3 +585,14 @@ button.wire-disconnect[data-selected=true] span { border-color:var(--studio-acce
 .flow-card .step-readiness { font-size:12.5px; }
 .flow-card .card-facts span { font-size:12px; }
 .flow-card .card-title-row .node-title { font-size:17px; line-height:1.2; }
+
+.connection-list .step-entry { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px; }
+.connection-list .quick-edit { color:var(--studio-accent); padding:7px; display:grid; place-items:center; }
+.connection-list .quick-edit svg { width:16px; height:16px; }
+.connection-panel .port-summary .connected-state { float:right; color:var(--studio-accent); font-weight:550; }
+.connection-panel .connection-link { clear:both; }
+.connection-panel .connection-link button:last-child:not(:only-child) { width:32px; text-align:center; font-size:16px; }
+.connection-panel .connection-link small { display:block; font-size:11px; margin-top:3px; }
+.connection-panel .port-summary .missing-input { margin:5px 0; line-height:1.4; }
+.connection-panel .port-summary .step-readiness { display:block; margin-top:6px; }
+.connection-panel .port-summary select { text-overflow:ellipsis; }

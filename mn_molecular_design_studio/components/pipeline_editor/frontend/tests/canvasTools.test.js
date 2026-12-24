@@ -329,3 +329,37 @@ test('short prompts preserve server status and distinguish multiple molecular in
   assert.equal(socketLabel('Target structure',2), 'Target structure');
   assert.notEqual(socketLabel('Target structure',4),socketLabel('Target sequences',4));
 });
+
+import {stepLabels, nextIssue} from '../src/canvasTools.js';
+
+test('replacing one input checks its exact port and rejects unchanged, stale or cyclic sources', () => {
+  const nodes = ['a','b','c'].map(id=>step(id,0));
+  const port = {id:'in',artifact_types:['x'],label:'Input'};
+  const catalog = {test:{capabilities:{inputs:[port]}}};
+  const matrix = {wires:{test:{out:{test:{in:'x'}}}}};
+  const original = {id:'ab',source:'a',target:'b',sourceHandle:'out',targetHandle:'in'};
+  const replacement = {source:'c',target:'b',sourceHandle:'out',targetHandle:'in'};
+  const check = (wire, replace, extra=[], emitted='x') =>
+    connectionProblem(wire,nodes,[original,...extra],catalog,matrix,()=>[emitted],replace);
+  assert.match(check(replacement), /one wire/);
+  assert.equal(check(replacement,'ab'),'');
+  assert.match(check(replacement,'missing'), /changed/);
+  assert.match(check({...replacement,targetHandle:'another'},'ab'), /changed/);
+  assert.match(check(original,'ab'), /already connected/);
+  assert.match(check(replacement,'ab',[{source:'b',target:'c'}]),/cycle/);
+  assert.match(check(replacement,'ab',[],'y'),/cannot supply/);
+  assert.equal(original.source,'a');
+});
+
+test('step names and issue navigation distinguish repeated tools and skip ready steps', () => {
+  const nodes = ['a','b','c'].map((id,i)=>({id,data:{label:i===1?'Results':'Tool',kind:'test'}}));
+  const labels = stepLabels(nodes);
+  assert.deepEqual([...labels.values()],['Tool · 1','Results','Tool · 2']);
+  const pending = new Map([['a',['missing']],['c',['missing']]]);
+  assert.equal(nextIssue(nodes,pending,'a').id,'c');
+  assert.equal(nextIssue(nodes,pending,'c').id,'a');
+  pending.delete('c');
+  assert.equal(nextIssue(nodes,pending,'a'),undefined);
+  nodes[0].data.facts={name:'Demo selection'};
+  assert.ok(matchesStep(nodes[0],'demo',{},pending));
+});

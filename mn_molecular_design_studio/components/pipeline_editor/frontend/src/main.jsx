@@ -4,7 +4,7 @@ import {ReactFlow, ReactFlowProvider, Background, BaseEdge, ConnectionLineType, 
 import {frameBounds, originalConnection, projectGroups, pruneGroups} from './canvasGroups.js';
 import {acceptsTarget, canCopySteps, taskProblem, compatibleSources, connectionProblem, arrangeNodes, cardsOverlap, downwardWire, fitsCanvas, guidedHint, missingInputs, overviewLines, pendingSteps, stepContext, nextStepPosition, nodeSize, pasteOffset, uid, wireActionAnchor} from './canvasTools.js';
 import {companionInputs, planAddition} from './guidedSteps.js';
-import {cardStatus, socketLabel, wireTracks} from './canvasTools.js';
+import {cardStatus, socketLabel, stepLabels, wireTracks} from './canvasTools.js';
 import {canvasRecord, readRecovery, writeRecovery} from './draftRecovery.js';
 import {visibleDecisions} from './outcomeFlow.js';
 import {OutcomeCanvas} from './outcomeCanvas.jsx';
@@ -62,7 +62,7 @@ const StudioNode=memo(({id,data,selected})=>{
   useEffect(()=>updateNodeInternals(id),[id,data.kind,updateNodeInternals]);
   const overview=useStore(state=>state.transform[2]<.54);
   const spec=catalog[data.kind];
-  const label=data.label||spec.label;
+  const label=data.displayLabel||data.label||spec.label;
   const status=data.readiness?.status;
   const facts=data.facts;
   return <div className={'studio-node flow-card'+(selected?' is-selected':'')+(overview?' overview-card':'')}
@@ -423,8 +423,8 @@ function Editor({args}){
     const current=originalConnection(connection,groupEndpoints.current);
     return {...current,sourceHandle:current.sourceHandle||'out',targetHandle:current.targetHandle||'in'};
   };
-  const problem=connection=>connectionProblem(normalizeConnection(connection),
-    state.current.nodes,state.current.edges,catalog,matrix,emittedTypes);
+  const problem=(connection,replaceId)=>connectionProblem(normalizeConnection(connection),
+    state.current.nodes,state.current.edges,catalog,matrix,emittedTypes,replaceId);
   const compatible=connection=>!problem(connection);
   const explainDrop=(_,result)=>{
     if(result.isValid || !result.fromHandle || !result.toHandle)return;
@@ -433,18 +433,25 @@ function Editor({args}){
     setNotice(problem({source:from.nodeId,sourceHandle:from.id,target:to.nodeId,targetHandle:to.id})
       || 'Connect an output to an input.');
   };
-  const onConnect=c=>{
+  const changeConnection=(c,replaceId)=>{
     if(readOnly)return;
-    if(!fitsCanvas(nodes,edges,0,1)){setNotice(limitNotice);return;}
-    const reason=problem(c);
+    if(!replaceId&&!fitsCanvas(nodes,edges,0,1)){setNotice(limitNotice);return;}
+    const reason=problem(c,replaceId);
     if(reason){setNotice(reason);return;}
     pushHistory();
     const wire=normalizeConnection(c);
     const source=nodes.find(node=>node.id===wire.source), target=nodes.find(node=>node.id===wire.target);
     if(feedback(source.data.kind,wire.sourceHandle,target.data.kind,wire.targetHandle))wire.loop_back=true;
-    setEdges(prev=>addEdge({...wire,id:`edge-${uid()}`},prev));
+    if(replaceId){
+      // One edit and one history entry. Never autosave a disconnected intermediate graph.
+      setEdges(prev=>prev.map(edge=>edge.id===replaceId?{...wire,id:replaceId}:edge));
+      setNotice({message:'Source changed · '+endpoints(wire),undo:true});
+    }else{
+      setEdges(prev=>addEdge({...wire,id:`edge-${uid()}`},prev));
+    }
     return true;
   };
+  const onConnect=c=>changeConnection(c);
   const groupedMembers=new Set(groups.flatMap(group=>group.members));
   const selectionMembers=nodes.filter(node=>node.selected&&!groupedMembers.has(node.id));
   const selectedGroup=groups.find(group=>group.id===selection);
@@ -636,7 +643,7 @@ function Editor({args}){
   const traced = hoverWire && edges.find(edge=>edge.id===hoverWire);
   const context=traced ? {neighbors:new Set([traced.source,traced.target]),wires:new Set([traced.id])}
     : inspected ? stepContext(inspected.id,edges) : null;
-  const labels=new Map(nodes.map(node=>[node.id,node.data.label]));
+  const labels=stepLabels(nodes);
   const kindById = new Map(nodes.map(node => [node.id, node.data.kind]));
   const endpoints = edge => {
     const port = portsFor(catalog[kindById.get(edge.target)], 'inputs')
@@ -686,6 +693,7 @@ function Editor({args}){
       count:mdStep?undefined:args.execution?.[n.id]?.candidate_count,
       summary:summary || args.round_outline?.screen?.step_details[n.id],
       facts:args.step_facts?.[n.id],
+      displayLabel:labels.get(n.id),
       batching:args.step_batches?.[n.id],
       inputCounts:inputCounts[n.id],outputCounts:outputCounts[n.id],
       onBranch:readOnly?undefined:port=>openBranch(n.id,port)}};
@@ -776,16 +784,22 @@ function Editor({args}){
     setEdges(prev=>prev.filter(edge=>edge.id!==id));
     setNotice({message:edge ? 'Disconnected ' + endpoints(edge) : 'Connection removed.',undo:true});
   };
-  // The inspector changes the available width after the click. Only move
-  // the canvas when the selected step would fall outside the new bounds.
+  // The step list needs the entire graph, while a selected step only needs
+  // to stay visible. Restore the original viewport when leaving the panel.
   useEffect(()=>{
-    if(panel!=='connections'||!selection||canvasOnly){
+    if(panel!=='connections'||canvasOnly){
       if(previousView.current && branch)return;
       if(previousView.current==='fit')rf.fitView({padding:fitPadding,maxZoom:1,duration:180});
       else if(previousView.current)rf.setViewport(previousView.current,{duration:180});
       previousView.current=null;
       locating.current=null;
       return;
+    }
+    if(!selection){
+      if(!initialized)return;
+      previousView.current ||= rf.getViewport();
+      const frame=requestAnimationFrame(()=>rf.fitView({padding:fitPadding,maxZoom:1,duration:180}));
+      return ()=>cancelAnimationFrame(frame);
     }
     if(locating.current===selection){
       locating.current=null;
@@ -805,7 +819,15 @@ function Editor({args}){
       rf.setViewport({x:width/2-point.x*zoom,y:bounds.height/2-point.y*zoom,zoom},{duration:180});
     });
     return()=>cancelAnimationFrame(frame);
-  },[panel,selection,canvasOnly,rf,branch]);
+  },[panel,selection,canvasOnly,rf,branch,initialized,fitPadding]);
+  const fitLinks=()=>{
+    const visibleId=groups.find(group=>group.collapsed&&group.members.includes(selection))?.id||selection;
+    const neighborhood=stepContext(visibleId,projection.edges);
+    const linked=projection.nodes.filter(node=>neighborhood.neighbors.has(node.id));
+    if(!linked.length)return;
+    previousView.current ||= rf.getViewport();
+    rf.fitView({nodes:linked,padding:fitPadding,maxZoom:1,duration:180});
+  };
   const openSettings=id=>openCanvasDialog({type:'edit_node',node_id:id});
   // React Flow may replace the selection on pointer down before a modified
   // click reaches this iframe. Toggle against the set from before that change.
@@ -1038,14 +1060,14 @@ function Editor({args}){
         </div>}
       </main>
       {!canvasOnly&&panel==='connections'&&<ConnectionPanel key={focusedNode?.id||'empty'}
-        node={focusedNode} nodes={nodes} edges={edges} pending={pending} generalIssues={generalIssues} locate={locate}
+        node={focusedNode} nodes={displayNodes} edges={edges} pending={pending} generalIssues={generalIssues} locate={locate}
         editBatches={compact||readOnly||args.shared_template?undefined:()=>openCanvasDialog('resources')} readiness={args.readiness || {}}
-        connect={readOnly?undefined:onConnect} compatible={compatible}
+        connect={readOnly?undefined:changeConnection} compatible={(wire,id)=>!problem(wire,id)}
         disconnect={readOnly?undefined:disconnect} catalog={catalog} matrix={matrix} preset={args.tool_preset}
         decisions={showDecisions && !args.save_warning ? {
           canBranch:decisionKinds.includes('if'),
           existing:args.routing.flow.nodes.length>0,open:()=>setDecisions(true)} : null}
-        close={()=>setPanel('')} configure={readOnly?undefined:()=>openSettings(focusedNode.id)}
+        close={()=>setPanel('')} configure={readOnly?undefined:openSettings}
         branch={readOnly?undefined:(port,upstream)=>openBranch(focusedNode.id,port,upstream)}/>}
       {!canvasOnly&&panel==='round'&&<RoundOutline program={args.round_outline}
         configure={readOnly?id=>{setSelection(id);setPanel('connections');}:openSettings} close={()=>setPanel('')}/>}
@@ -1108,7 +1130,8 @@ function Editor({args}){
             title="Arrange all steps by their connections. Undo restores the previous layout.">
             Cards overlap · Arrange steps
           </button>
-        : <span>{args.shared_template?'Use template creates a separate pipeline.':inspected?'Linked steps are highlighted.':
+        : inspected&&context.wires.size ? <button className="footer-action" onClick={fitLinks}>Fit connected steps</button>
+        : <span>{args.shared_template?'Use template creates a separate pipeline.':inspected?'No connections yet.':
           nodes.length?'Click to inspect · Double-click to configure · F to fit':''}</span>}
       {focus&&<button onClick={()=>setFocus(false)}>Exit focus</button>}
     </footer>

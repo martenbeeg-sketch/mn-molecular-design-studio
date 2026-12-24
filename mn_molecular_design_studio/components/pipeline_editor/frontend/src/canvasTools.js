@@ -319,7 +319,8 @@ export function searchMatches(fields, query) {
 
 export function matchesStep(node, query, catalog, pending) {
   const spec = catalog[node.data.kind];
-  return searchMatches([node.data.label, spec?.label, node.data.kind, node.id,
+  return searchMatches([node.data.displayLabel, node.data.label, spec?.label, node.data.kind, node.id,
+    node.data.facts?.name, ...(node.data.facts?.settings || []), ...(node.data.batching || []),
     ...(spec?.tile_labels || []), ...(spec?.capabilities?.inputs || []).map(port => port.label),
     ...(pending.get(node.id) || [])], query);
 }
@@ -384,8 +385,37 @@ export function taskProblem(params, spec, inputs=[]) {
   return '';
 }
 
-export function connectionProblem(wire, nodes, edges, catalog, matrix, emittedTypes) {
+// Disambiguate repeated steps using canvas order, including unconfigured copies.
+export function stepLabels(nodes) {
+  const counts = new Map(), labels = new Map();
+  for (const {data} of nodes) counts.set(data.label, (counts.get(data.label) || 0) + 1);
+  const ordinal = new Map();
+  for (const {id,data} of nodes) {
+    const number = (ordinal.get(data.label) || 0) + 1;
+    ordinal.set(data.label, number);
+    labels.set(id, counts.get(data.label) > 1 ? data.label + ' · ' + number : data.label);
+  }
+  return labels;
+}
+
+export function nextIssue(nodes, pending, selected) {
+  const index = nodes.findIndex(node => node.id === selected);
+  for (let offset=1; offset<nodes.length; offset++) {
+    const node = nodes[(index+offset) % nodes.length];
+    if (pending.has(node.id)) return node;
+  }
+}
+
+export function connectionProblem(wire, nodes, edges, catalog, matrix, emittedTypes, replaceId) {
   const {source, target, sourceHandle, targetHandle} = wire;
+  if (replaceId) {
+    const current = edges.find(e => e.id === replaceId);
+    if (!current || current.target !== target || (current.targetHandle || 'in') !== targetHandle)
+      return 'This input has changed. Choose a source again.';
+    if (current.source === source && (current.sourceHandle || 'out') === sourceHandle)
+      return 'These ports are already connected.';
+    edges = edges.filter(e => e.id !== replaceId);
+  }
   const from = nodes.find(node => node.id === source), to = nodes.find(node => node.id === target);
   if (!from || !to || source === target) return 'Connect two different steps.';
   const a = from.data.kind, b = to.data.kind;
