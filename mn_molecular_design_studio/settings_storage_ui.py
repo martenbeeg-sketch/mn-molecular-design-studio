@@ -11,6 +11,20 @@ from .settings_ui import open_workstations, pending, scope
 
 
 def _locations(home, settings, current):
+    volumes = storage.volume_report(home, Path(settings["results_directory"]))
+    st.markdown("**Free space on this computer**")
+    for column, volume in zip(st.columns(len(volumes)), volumes):
+        names = " + ".join(volume["locations"])
+        column.metric(names, storage.free_space(volume["free"]))
+        if volume.get("low"):
+            column.warning(f"Low space · {volume['available_percent']}% free")
+        elif volume.get("free") is not None:
+            column.caption(f"{volume['available_percent']}% free")
+    st.caption("Locations on the same volume share free space. A warning appears at 5% free or less, "
+               "or below 20 GiB. Free space excludes reserved blocks.")
+    if any(v.get("low") for v in volumes):
+        st.warning("Check the affected volume before starting large work. Review old recovery copies and caches "
+                   "with an administrator. Verify a separate backup before removing anything.")
     for title, path, detail in (
         ("Results", Path(settings["results_directory"]), "Original runs, large trajectories and ensemble files stay with their owning workstation."),
         ("Datasets and Data Browser", home / "database", "The local molecular library and portable files are separate from Results."),

@@ -39,6 +39,35 @@ def disk(path):
     return parent, usage.free, usage.total
 
 
+def volume_report(home, results, *, system=Path("/")):
+    """Report available space once per filesystem, without scanning directories."""
+    volumes = {}
+    for label, path in (("System", system), ("Studio", home), ("Results", results)):
+        try:
+            if not path.is_dir():
+                raise OSError
+            device = path.stat().st_dev
+            if device in volumes:
+                volumes[device]["locations"].append(label)
+                continue
+            usage = shutil.disk_usage(path)
+            usable = usage.used + usage.free
+            if usable <= 0:
+                raise OSError
+            volumes[device] = {"locations": [label], "free": usage.free,
+                               "available_percent": round(100 * usage.free / usable, 1),
+                               "low": usage.free * 20 <= usable or usage.free < 20 * 2**30}
+        except (ValueError, OSError):
+            volumes[label] = {"locations": [label], "free": None}
+    return list(volumes.values())
+
+
+def free_space(size):
+    if type(size) is not int or size < 0:
+        return "Unavailable"
+    return f"{size / 2**40:,.1f} TiB" if size >= 2**40 else f"{size / 2**30:,.1f} GiB"
+
+
 def catalog_roots(path):
     with _reader(path) as db:
         return {name: {"records": records, "busy": busy, "last": last, "unassigned": unassigned}

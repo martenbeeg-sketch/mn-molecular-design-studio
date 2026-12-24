@@ -93,6 +93,7 @@ def agent_state(current):
 
 
 def local_report():
+    from .settings_storage import volume_report
     current = config.load()
     database = app_home() / "database"
     shared = current["mode"] in ("peer", "coordinator")
@@ -104,6 +105,7 @@ def local_report():
         **release.release_info(), **_accounts(database / "user_access.sqlite3"),
         **worker_report(_workers()), "agent": agent_state(current), "access": access, "presets": tool_presets.advertised_revision(),
         "sharing": current["share_molecular_database"],
+        "volumes": volume_report(app_home(), runs_root()),
         "jobs": _count(config.home() / "coordinator.sqlite3" if shared else catalog_path(),
                        "SELECT count(*) FROM jobs"),
         "structures": _count(database / "molecular_library.sqlite3", "SELECT count(*) FROM molecule_structures"),

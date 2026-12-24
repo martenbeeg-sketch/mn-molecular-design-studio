@@ -50,6 +50,24 @@ def test_known_locations_are_reusable_but_files_never_move(folders):
     assert not (target / "database").exists()
 
 
+def test_volume_report_counts_shared_space_once_and_never_uses_missing_parent(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+
+    def usage(path):
+        calls.append(path)
+        return SimpleNamespace(total=1100 * 2**30, free=50 * 2**30, used=950 * 2**30)
+
+    monkeypatch.setattr(storage.shutil, "disk_usage", usage)
+    volumes = storage.volume_report(tmp_path, tmp_path / "absent", system=tmp_path)
+    assert calls == [tmp_path]
+    assert volumes == [dict(locations=["System", "Studio"], free=50 * 2**30, available_percent=5, low=True),
+                       dict(locations=["Results"], free=None)]
+    assert str(tmp_path) not in str(volumes) and not (tmp_path / "absent").exists()
+    assert storage.free_space(None) == "Unavailable" and storage.free_space(2**40) == "1.0 TiB"
+
+
 def test_folder_validation_and_late_changes(folders):
     home, saved = folders
     folder = home / "other"
