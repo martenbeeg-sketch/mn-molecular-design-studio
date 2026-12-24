@@ -58,6 +58,32 @@ def test_health_view_surfaces_low_volume_once_and_handles_partial_reports(tmp_pa
     assert not app.exception and queues.call_count == 1 and all(m.value == "—" for m in app.metric)
 
 
+def test_admin_reports_reuse_only_recent_matching_checks(monkeypatch):
+    from unittest.mock import Mock
+    from mn_molecular_design_studio import settings_ui
+
+    snapshot = Mock(return_value=([report()], report()))
+    monkeypatch.setattr(health, "snapshot", snapshot)
+    state = {"_molecular_database_user": {"id": "a", "role": "admin"}}
+    monkeypatch.setattr(settings_ui.st, "session_state", state)
+    current = {"name": "Local", "node_token": "private-token"}
+    read = settings_ui.workstation_reports
+    first = read(current, "url", refresh=False)
+    assert read(current, "url", refresh=False) is first
+    assert snapshot.call_count == 1 and "private-token" not in repr(state)
+    read(current, "url", refresh=True)
+    read(current, "second", refresh=False)
+    state["_molecular_database_user"]["id"] = "b"
+    read(current, "second", refresh=False)
+    current["name"] = "Peer"
+    read(current, "second", refresh=False)
+    key = "settings-recent-reports"
+    scope, start, data = state[key]
+    state[key] = (scope, start - 16, data)
+    read(current, "second", refresh=False)
+    assert snapshot.call_count == 6
+
+
 def test_an_unrelated_peer_cannot_supply_a_report(monkeypatch):
     monkeypatch.setattr(health.transport, "node_request", lambda *a, **k: report(node_id="wrong"))
     assert health._peer({"id": "expected", "url": "http://example.invalid"}) == {}

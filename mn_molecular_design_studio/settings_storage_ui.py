@@ -5,9 +5,9 @@ from pathlib import Path
 
 import streamlit as st
 
-from . import job_catalog, settings_health, settings_storage as storage
+from . import job_catalog, settings_storage as storage
 from .cluster import config
-from .settings_ui import open_workstations, pending, scope
+from .settings_ui import open_workstations, pending, scope, workstation_reports
 
 
 def _locations(home, settings, current):
@@ -66,10 +66,10 @@ def _sync(current, api_url):
     if not current["peers"]:
         st.info("No trusted peers configured.")
     with st.container(horizontal=True):
-        st.button("Refresh reports", key="storage-refresh", icon=":material/refresh:")
+        refresh = st.button("Refresh reports", key="storage-refresh", icon=":material/refresh:")
         st.button("Open workstation connections", key="sync-connections", on_click=open_workstations, args=("Connection",))
-    with st.spinner("Comparing workstation reports…"):
-        reports, _ = settings_health.snapshot(current, api_url)
+    reports, _, checked_at = workstation_reports(current, api_url, refresh=refresh)
+    st.caption(f"Checked at {checked_at:%H:%M:%S %Z}")
     rows = []
     for report in reports:
         def count(key):

@@ -1,6 +1,9 @@
 """Admin navigation and the on-demand, read-only Studio overview."""
 
 from datetime import datetime
+import hashlib
+import json
+import time
 
 import streamlit as st
 
@@ -24,6 +27,25 @@ SECTIONS = {
 
 def open_section(section):
     st.session_state["settings-section"] = section
+
+
+def workstation_reports(current, api_url, *, refresh):
+    """Share display-only checks between sections in one administrator's session."""
+    actor = st.session_state.get("_molecular_database_user") or {}
+    cacheable = actor.get("role") == "admin" and actor.get("id") and not (
+        actor.get("mcp_session") or actor.get("disabled"))
+    key = "settings-recent-reports"
+    scope = hashlib.sha256(json.dumps([current, api_url, actor.get("id")], sort_keys=True).encode()).digest()
+    cached = st.session_state.get(key)
+    if cacheable and not refresh and cached and cached[0] == scope and 0 <= time.monotonic() - cached[1] < 15:
+        return cached[2]
+    st.session_state.pop(key, None)
+    with st.spinner("Checking Studio…"):
+        rows, api = settings_health.snapshot(current, api_url)
+    result = rows, api, datetime.now().astimezone()
+    if cacheable:
+        st.session_state[key] = (scope, time.monotonic(), result)
+    return result
 
 
 def open_workstations(tab):
@@ -103,13 +125,12 @@ def _details(rows, api):
 
 def _overview(current, api_url, workshop):
     title, action = st.columns([3, 1], vertical_alignment="center")
-    action.button("Refresh", icon=":material/refresh:", key="settings-refresh", width="stretch")
-    with st.spinner("Checking Studio…"):
-        rows, api = settings_health.snapshot(current, api_url)
+    refresh = action.button("Refresh", icon=":material/refresh:", key="settings-refresh", width="stretch")
+    rows, api, checked_at = workstation_reports(current, api_url, refresh=refresh)
     cards = settings_health.summarize(rows, api, peer_mode=current["mode"] == "peer")
     title.subheader("System overview")
     source = "Signed in through Workshop" if workshop else "Direct Studio session"
-    st.caption(f"{source} · {rows[0]['name']} · Checked at {datetime.now().astimezone():%H:%M:%S %Z}")
+    st.caption(f"{source} · {rows[0]['name']} · Checked at {checked_at:%H:%M:%S %Z}")
     if current["mode"] in ("worker", "coordinator"):
         st.info("Showing local checks. Open Workstations for the coordinator inventory.")
     for row in rows:

@@ -335,7 +335,7 @@ def _studio_projects(*, include_archived=False) -> list[dict]:
     projects = organization.get("projects")
     if not isinstance(projects, list):
         return []
-    visible_ids = set(accessible_project_ids(CURRENT_USER))
+    visible_ids = None if CURRENT_USER.get("role") == "admin" else set(accessible_project_ids(CURRENT_USER))
     return sorted(
         [
             project for project in projects
@@ -344,7 +344,7 @@ def _studio_projects(*, include_archived=False) -> list[dict]:
             and project.get("name")
             and not project.get("deleted_at")
             and (include_archived or project_writable(project))
-            and (CURRENT_USER.get("role") == "admin" or str(project.get("id")) in visible_ids)
+            and (visible_ids is None or str(project.get("id")) in visible_ids)
         ],
         key=lambda project: str(project.get("name", "")).casefold(),
     )
@@ -356,6 +356,10 @@ from mn_molecular_design_studio.navigation import (
 )
 track_workspace(st.session_state, CURRENT_USER)
 from mn_molecular_design_studio import tool_presets_ui
+
+# Share the directory within this page render only. A rerun reads memberships
+# again, and actions and independently refreshed fragments still check access.
+PAGE_PROJECTS = _studio_projects(include_archived=True)
 
 with st.sidebar:
     st.markdown("### 🧬 Molecular Design Studio")
@@ -376,7 +380,7 @@ with st.sidebar:
         st.rerun()
     st.divider()
 
-    project_context.render(CURRENT_USER, _studio_projects())
+    project_context.render(CURRENT_USER, PAGE_PROJECTS)
     render_workspace_navigation(CURRENT_USER, development=is_development_mode())
 
     if CURRENT_USER.get("role") == "admin":
@@ -7890,7 +7894,7 @@ def _render_database() -> None:
                        "scope_workspace", "screening_browser_ui", "data_browser_ui"):
             reload_on_change(importlib.import_module("mn_molecular_design_studio." + module))
     from mn_molecular_design_studio.data_browser_ui import render_data_browser
-    render_data_browser(CURRENT_USER, _studio_projects(include_archived=True), start_page="Home",
+    render_data_browser(CURRENT_USER, PAGE_PROJECTS, start_page="Home",
                         workflow_schema=workflow_schema, submit=_submit_cofolding_job)
 
 
@@ -8021,7 +8025,7 @@ def _render_projects() -> None:
         st.rerun()
 
     from mn_molecular_design_studio.entity_names import rename_project
-    render_projects(CURRENT_USER, _studio_projects(include_archived=True), load_inventory=load_inventory,
+    render_projects(CURRENT_USER, PAGE_PROJECTS, load_inventory=load_inventory,
                     load_collections=lambda: MolecularDatabase().groups(CURRENT_USER, scope="all"),
                     preset_selector=tool_presets_ui.selector,
                     on_create=_render_project_dialog, on_results=results, on_database=database,
@@ -8112,7 +8116,7 @@ if not source_return and st.session_state.get("project-origin"):
     if page in {"All tools", "Workflow setup", "My runs", "Job details", "Results follow-up",
                 "Data Browser", "Datasets", "Pipelines"}:
         from mn_molecular_design_studio.navigation import render_project_return
-        render_project_return(CURRENT_USER, _studio_projects(include_archived=True))
+        render_project_return(CURRENT_USER, PAGE_PROJECTS)
     else:
         st.session_state.pop("project-origin", None)
 
@@ -8132,7 +8136,7 @@ elif page in {"Database", "Data Browser"}:
     _render_database()
 elif page == "Datasets":
     from mn_molecular_design_studio.datasets_ui import render_datasets
-    render_datasets(CURRENT_USER, _studio_projects(include_archived=True), submit=_submit_cofolding_job)
+    render_datasets(CURRENT_USER, PAGE_PROJECTS, submit=_submit_cofolding_job)
 elif page == "Complex Analysis":
     from mn_molecular_design_studio.complex_analysis_ui import initialize_workspace_view, render_complex_analysis_workspace
     initialize_workspace_view(st.session_state)

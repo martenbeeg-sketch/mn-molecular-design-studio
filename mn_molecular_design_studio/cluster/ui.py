@@ -1925,7 +1925,7 @@ def catalog(user, token, *, include_hidden=False):
             return {"items": [], "total": 0}, True
     result["synchronized_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     try:
-        config.atomic_json(path, result)
+        config.atomic_json(path, result, compact=True)
     except OSError as exc:
         _LOG.warning("Could not save the offline job catalog (%s).", type(exc).__name__)
         result["cache_write_failed"] = True

@@ -736,6 +736,8 @@ def test_interrupted_refresh_never_overwrites_complete_snapshot(isolated, monkey
     monkeypatch.setattr(ui, "_request", lambda *args: next(pages))
     original, stale = ui.catalog(user, "token")
     assert not stale and original["synchronized_at"]
+    path = ui._cache(user["id"], "catalog-cache")
+    assert b"\n" not in path.read_bytes() and path.stat().st_mode & 0o777 == 0o600
     saved, stale = ui.catalog(user, "token")
     assert stale and saved == original
 
@@ -748,7 +750,7 @@ def test_catalog_cache_damage_and_disk_full_do_not_hide_current_records(isolated
     monkeypatch.setattr(ui, "_request", disconnected)
     missing, stale = ui.catalog(user, "token")
     assert stale and not missing["items"]
-    def disk_full(*args):
+    def disk_full(*args, **kwargs):
         raise OSError("no space")
     monkeypatch.setattr(config, "atomic_json", disk_full)
     monkeypatch.setattr(ui, "_request", lambda *args: {"items":[{"cluster_job_id":"current"}],"total":1})

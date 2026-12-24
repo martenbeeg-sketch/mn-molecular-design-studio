@@ -1,6 +1,5 @@
 """On-demand service checks for Studio administrators."""
 
-from datetime import datetime
 import json
 import os
 
@@ -9,7 +8,7 @@ import streamlit as st
 from . import release, settings_advanced as diagnostics, settings_health
 from .cluster import config
 from .service_address import service_address
-from .settings_ui import open_section, open_workstations, pending, scope
+from .settings_ui import open_section, open_workstations, pending, scope, workstation_reports
 
 
 def _address(value):
@@ -22,12 +21,11 @@ def _address(value):
 def _diagnostics(home, current, api_url, workshop):
     title, action = st.columns([3, 1], vertical_alignment="center")
     title.markdown("**Studio and workstation services**")
-    action.button("Check again", key="advanced-refresh", icon=":material/refresh:", width="stretch")
-    with st.spinner("Checking services…"):
-        reports, api = settings_health.snapshot(current, api_url)
-        checks = diagnostics.checks(home, current, api_url)
+    refresh = action.button("Check again", key="advanced-refresh", icon=":material/refresh:", width="stretch")
+    reports, api, checked_at = workstation_reports(current, api_url, refresh=refresh)
+    checks = diagnostics.checks(home, current, api_url)
     rows = list(diagnostics.comparison(reports, api))
-    st.caption(f"Checked at {datetime.now().astimezone():%H:%M:%S %Z} · "
+    st.caption(f"Checked at {checked_at:%H:%M:%S %Z} · "
                + ("Workshop session" if workshop else "Direct Studio session"))
     with st.container(horizontal=True, vertical_alignment="center"):
         st.badge("Interface · " + diagnostics.version(reports[0]), color="blue")

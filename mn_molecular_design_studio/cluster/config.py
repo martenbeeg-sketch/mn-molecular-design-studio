@@ -37,12 +37,16 @@ def home() -> Path:
     return path
 
 
-def atomic_json(path: Path, payload: dict) -> None:
+def atomic_json(path: Path, payload: dict, *, compact=False) -> None:
     temporary = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
     try:
         with temporary.open("x", encoding="utf-8") as handle:
             os.chmod(temporary, 0o600)
-            json.dump(payload, handle, indent=2)
+            if compact:
+                # Large, machine-read caches benefit from the single-pass JSON encoder.
+                handle.write(json.dumps(payload, separators=(",", ":")))
+            else:
+                json.dump(payload, handle, indent=2)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
