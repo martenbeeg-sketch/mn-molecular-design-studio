@@ -290,7 +290,7 @@ def test_gallery_short_view_search_and_show_all_include_the_new_recipes(monkeypa
     assert app.button(key=prefix + "-compare_docking_cofolding")
 
     def uses():
-        return [b for b in app.button if b.label == "Use template"]
+        return [b for b in app.button if b.label in {"Use template", "Open canvas"}]
 
     assert 0 < len(uses()) < len(graphs.SHARED_TEMPLATE_STARTERS)
     app.segmented_control(key=prefix + "-topic").set_value("All").run()
@@ -301,6 +301,31 @@ def test_gallery_short_view_search_and_show_all_include_the_new_recipes(monkeypa
     app.button(key=prefix + "-use-md_segment_review").click().run()
     assert not app.exception
     assert any("one production segment" in t.value for t in app.text)
+
+
+def test_small_molecule_gallery_opens_connected_draft_directly_and_keeps_stages(monkeypatch):
+    from mn_molecular_design_studio.pipeline_templates_ui import SCREENING_WORKFLOWS
+
+    app = library_app(monkeypatch)
+    prefix = "visual-pipeline-test"
+    base = prefix + "-template"
+    app.segmented_control(key=base + "-topic").set_value("Small molecules").run()
+    assert not app.exception
+    assert len(SCREENING_WORKFLOWS) == 5
+    assert [b.key for b in app.button if b.label == "Open canvas"] == [base + "-use-" + k for k in SCREENING_WORKFLOWS]
+    chooser = app.selectbox(key=base + "-stage")
+    assert chooser.value == "Main workflows" and len(chooser.options) == 15
+    chooser.select("6 · Filter interactions").run()
+    assert app.button(key=base + "-use-filter_pose_measurements")
+    app.selectbox(key=base + "-stage").select("Main workflows").run()
+    app.button(key=base + "-use-library_to_md").click().run()
+    assert not app.exception
+    assert app.session_state[prefix + "-view"] == "editor"
+    graph = app.session_state[prefix + "-graph"]
+    assert (len(graph["nodes"]), len(graph["edges"])) == (37, 46)
+    edges = {(e["source"], e["target"]) for e in graph["edges"]}
+    assert {("shortlist", "md-pick"), ("md-pick", "md-prepare"), ("md-prepare", "simulate"),
+            ("simulate", "analyze"), ("analyze", "md-results")} <= edges
 
 
 def test_preview_labels_parallel_steps_without_showing_an_unrelated_variant():

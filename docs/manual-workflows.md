@@ -367,9 +367,35 @@ autosave recovery and versions.
 
 ### Start or resume a small-molecule screen
 
-Open **Pipelines → Templates → Small molecules**. Use **Start at a stage**
-to find the next step, or leave **All workflows** selected to see connected
-templates. Each template opens an editable draft. Only **Run** submits jobs.
+Open **Pipelines → Templates → Small molecules**. Each **Open canvas**
+button creates an editable draft with the connections already in place.
+Double-click a node to edit it. Only **Run** submits jobs.
+
+| Main workflow | Where it starts and stops |
+|---|---|
+| Library preparation and screening | Compound files through fingerprints and centroids to a Uni-Dock Pro Hybrid screen |
+| Hit selection and interaction analysis | Saved docking scores through pose assessment to three lists for review |
+| Multi-target and multi-engine comparison | A shared compound set through parallel engine branches to a comparison by compound |
+| Compound selection for MD | Saved measurements through a ranking filter to a shortlist, without starting MD |
+| Complete library-to-MD workflow | Compound files through screening and comparison to OpenMM and trajectory analysis |
+
+In the complete workflow, set the screening receptor, retained-pose budget
+and score cutoff. Choose the reference and comparison structures and their
+ligands in the redocking branches. The default runs two engines per target.
+The first target requires engine agreement. The second reports usable poses.
+Edit each collection to change its criterion.
+
+The **Select MD pose** filter requires a PoseBusters pass
+and ranks by agreeing engines on the reference target. Keep the limit at one.
+The full comparison remains available in Results. If the MD filter selects
+nothing, the preparation, simulation and analysis steps are skipped. A missing
+or changed file stops that branch. The workflow verifies the selected complex
+and matching ligand together, then sends the prepared complex and bound
+ligand to OpenMM. Review production duration and replica settings before Run.
+The connected analysis uses the recorded production trajectory and topology.
+
+Use **Start at a stage** to find individual steps, or choose **All workflows**
+for additional templates. Available templates depend on the tool preset.
 
 | Stages | What to do |
 |---|---|
@@ -405,7 +431,7 @@ Choose **Saved measurements** instead if you want to change the filter.
 3. For a contact criterion, use the same site across engines on that target.
    **Require** needs a positive observation. **Avoid** needs a measured
    absence across all engines. An unknown outcome goes to review.
-4. Choose **Use comparison**. Check the wired inputs, settings and individual
+4. Choose **Open comparison canvas**. Check the wired inputs, settings and individual
    batches. Change a criterion on its pose collection or edit the agreement
    threshold on **Compare targets by compound**. The final filter can use
    individual target measurements. Target numbers identify columns in the
@@ -451,8 +477,9 @@ For **Library to MD shortlist**, check each stage before submitting.
 5. Review the final filter. The default asks for two engines to agree within
    2 Å on the primary pose, a primary side-chain H-bond, passing geometry and
    no measured counter-site H-bond. Inspect **Review missing evidence**
-   separately. The shortlist is for review before MD. These new templates
-   neither launch simulations nor publish results to Data Browser automatically.
+   separately. **Library to MD shortlist** stops here for review. Choose
+   **Complete library-to-MD workflow** to include simulation and analysis.
+   Both workflows leave Data Browser publication off by default.
 
 ## Route recorded outcomes to reports
 

@@ -1859,11 +1859,11 @@ def start_new_pipeline(prefix):
     st.session_state[prefix + "-guided-open"] = graph["id"]
 
 
-def _start_template_setup(project_id, graph, *, key=None, restore=False):
+def _start_template_setup(project_id, graph, *, key=None, restore=False, direct=False):
     # Use the same handoff as Datasets and My Results. A draft with unsaved
     # edits must be dealt with before replacing its canvas.
     st.session_state["pipeline-pending-draft"] = {
-        "project_id": project_id, "graph": template_draft(graph), "template_setup": True,
+        "project_id": project_id, "graph": template_draft(graph), "template_setup": not direct,
         "template_key": key, "restore": restore,
     }
 
@@ -1996,7 +1996,7 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
                         if action == "preview":
                             _open_template_view(item.key, prefix, project_id, preset=preset)
                         else:
-                            _start_template_setup(project_id, item.graph, key=item.key)
+                            _start_template_setup(project_id, item.graph, key=item.key, direct=action == "canvas")
                         st.rerun()
                     except (ValueError, RuntimeError, OSError, LookupError) as exc:
                         st.error(str(exc))
@@ -2419,6 +2419,8 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
             st.session_state[prefix + "-view"] = "template-setup"
             st.session_state[prefix + "-restore-viewport"] = pending["restore"]
             st.session_state[prefix + "-setup-template"] = pending.get("template_key")
+        elif pending.get("template_key"):
+            st.session_state[prefix + "-last-template"] = pending["template_key"]
         if pending.get("run_setup"):
             st.session_state[prefix + "-view"] = "run-setup"
             st.session_state[reuse_key] = pending["reuse"]
@@ -2669,7 +2671,9 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                                 opened_template["return_project"] or ""
                             )
                             if action_type == "use_template":
+                                from .pipeline_templates_ui import SCREENING_WORKFLOWS
                                 _start_template_setup(opened_template["return_project"], graph, key=opened_template["id"],
+                                                      direct=opened_template["id"] in SCREENING_WORKFLOWS,
                                                       restore=can_edit_templates or st.session_state.get(prefix + "-restore-viewport", False))
                             else:
                                 st.session_state[destination + "-view"] = "library"

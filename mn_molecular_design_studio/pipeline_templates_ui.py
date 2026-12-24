@@ -20,12 +20,22 @@ _FEATURED = (
 )
 
 
+# Highlight complete, wired drafts. The step picker below is also available
+# for users who already have outputs from earlier stages.
+SCREENING_WORKFLOWS = {
+    "hybrid_library_screen": ("Library preparation and screening", "Compound files → fingerprints → centroids → Hybrid screen"),
+    "hit_selection": ("Hit selection and interaction analysis", "Docking scores → pose assessment → contact and geometry filters"),
+    "target_panel": ("Multi-target and multi-engine comparison", "One compound set → parallel engines → comparison by compound"),
+    "rank_screening_hits": ("Compound selection for MD", "Saved measurements → rank and limit → shortlist for review"),
+    "library_to_md": ("Complete library-to-MD workflow", "Library → screening → comparison → one selected complex → OpenMM → trajectory analysis"),
+}
+
 # Keep every stage tied to the same permission-filtered template records.
 SCREENING_STAGES = (
     ("Prepare the library", ("prepare_compounds",)),
     ("Reduce the library", ("reduce_compounds",)),
     ("Screen compounds", ("unidock_active_learning", "hybrid_library_screen", "dock_compounds")),
-    ("Select hits by score", ("select_docking_hits",)),
+    ("Select hits by score", ("select_docking_hits", "hit_selection")),
     ("Assess docking poses", ("assess_selected_poses", "check_saved_poses")),
     ("Filter interactions", ("filter_pose_measurements",)),
     ("Screen additional targets", ("screen_additional_target", "screen_shortlist", "hybrid_counter_screen")),
@@ -40,18 +50,35 @@ SCREENING_STAGES = (
 
 def _stage_cards(entries, cards, base):
     eligible = {entry.key: entry for entry in entries}
+    primary = [eligible[k] for k in SCREENING_WORKFLOWS if k in eligible and eligible[k].origin == "Studio"]
     stages = {f"{i} · {title}": [eligible[k] for k in keys if k in eligible]
               for i, (title, keys) in enumerate(SCREENING_STAGES, 1) if any(k in eligible for k in keys)}
-    if not stages:
+    if not stages and not primary:
         return cards
-    with st.container(border=True):
-        left, right = st.columns([1, 1.4], vertical_alignment="center")
-        choice = left.selectbox("Start at a stage", ["All workflows", *stages], key=base + "-stage")
-        if choice not in stages:
-            right.caption("Choose a stage to use work you already have, or choose a complete workflow below.")
-            return cards
-        right.caption("Choose a template below. Review its output in My Results before moving to the next stage.")
-        return stages[choice]
+    left, right = st.columns([1, 1.4], vertical_alignment="bottom")
+    choices = (["Main workflows"] if primary else []) + ["All workflows", *stages]
+    choice = left.selectbox("Start at a stage", choices, key=base + "-stage")
+    right.caption("Open a connected canvas to edit its nodes. Choose a stage to resume earlier work.")
+    if choice == "Main workflows":
+        return primary
+    return stages.get(choice, cards)
+
+
+def _workflow_cards(cards, base):
+    for i, item in enumerate(cards):
+        if i % 2 == 0:
+            row = st.columns(1 if i == len(cards) - 1 else 2)
+        name, summary = SCREENING_WORKFLOWS[item.key]
+        with row[i % 2], st.container(border=True, gap="xsmall"):
+            st.markdown(f"**{name}**")
+            st.caption(summary)
+            show_diagram(item.graph)
+            if item.key == "library_to_md":
+                st.caption("Includes one simulation if a reference pose passes. Check the ranking and MD settings before Run.")
+            with st.container(horizontal=True, vertical_alignment="center"):
+                if st.button("Open canvas", icon=":material/account_tree:", key=base + "-use-" + item.key):
+                    return "canvas", item
+                st.caption(f"{len(item.graph['nodes'])} nodes · {len(item.graph['edges'])} connections")
 
 
 def _configure_panel(cards, base, preset):
@@ -71,9 +98,9 @@ def _configure_panel(cards, base, preset):
         number = count.number_input("Targets", min_value=2, max_value=10, value=3, key=base + "-panel-count")
         saved = start == stages.EVIDENCE
         st.caption({
-            recipes.COMPOUNDS: "One compound set feeds every target. Choose each receptor and reference ligand in setup.",
+            recipes.COMPOUNDS: "One compound set feeds every target. Choose each receptor and reference ligand on the canvas.",
             stages.SHORTLIST: "Reuse only the passing compounds saved by an earlier pipeline. No new filtering.",
-            stages.EVIDENCE: "Choose one saved pose collection per target in setup. No new docking or cofolding jobs.",
+            stages.EVIDENCE: "Choose one saved pose collection per target on the canvas. No new docking or cofolding jobs.",
             stages.MEASUREMENTS: "Filter saved measurements, then run the chosen engines on the selected compounds.",
             stages.SCORES: "Set a score cutoff, assess the hits and filter them before comparing targets.",
             recipes.LIBRARY: "Prepare and screen the library with Uni-Dock Pro Hybrid, then assess and filter the hits.",
@@ -99,7 +126,7 @@ def _configure_panel(cards, base, preset):
         except ValueError as exc:
             st.warning(str(exc))
             return
-        if available(graph, preset) and st.button("Use comparison", type="primary", key=base + "-panel-use"):
+        if available(graph, preset) and st.button("Open comparison canvas", type="primary", key=base + "-panel-use"):
             return Template("saved_target_panel" if saved else "target_panel", graph["name"], "", graph, "Studio")
 
 
@@ -148,7 +175,8 @@ def diagram(graph):
         if simple or branched:
             label = "Results" if output else {
                 "target": "Target", "tile_complex_prepare": "Preparation",
-                "docked_pose_source": "Docked poses", "docked_pose_assess": "Assessment",
+                "docked_pose_source": (data.get("params") or {}).get("pose_input", "Docked poses"),
+                "docked_pose_assess": "Assessment",
                 "docked_pose_rank": "MD shortlist",
                 "compound_set_input": "Compounds", "structure_set_input": "Structures",
                 "sequence_set_input": "Partners" if label == "Partner sequences" else "Sequences",
@@ -239,13 +267,19 @@ def gallery(prefix, owner_id, project_id, preset, *, user=None, can_edit_templat
     cards, routes = _cards(entries, query, "All" if topic == "Featured" else topic, recent)
     if topic == "Featured":
         cards = cards[:len(_FEATURED)]
-    if topic == "Small molecules" and not query:
-        cards = _stage_cards(entries, cards, base)
-        if comparison := _configure_panel(cards, base, preset):
-            return "use", comparison
     if errors:
         st.warning(f"Could not open {len(errors)} saved {'template' if len(errors) == 1 else 'templates'}. "
                    "Check the saved steps and connections.")
+    if topic == "Small molecules" and not query:
+        cards = _stage_cards(entries, cards, base)
+        if cards and st.session_state.get(base + "-stage") == "Main workflows":
+            if choice := _workflow_cards(cards, base):
+                return choice
+            if comparison := _configure_panel(entries, base, preset):
+                return "canvas", comparison
+            return
+        if comparison := _configure_panel(cards, base, preset):
+            return "canvas", comparison
     if not cards:
         if entries:
             st.info("No templates match. Try another tool name or clear the filters.")
@@ -280,8 +314,9 @@ def gallery(prefix, owner_id, project_id, preset, *, user=None, can_edit_templat
             st.caption("Inputs · " + sources)
             with st.container(horizontal=True, vertical_alignment="center"):
                 use_key = prefix + "-use-saved-template-" + key if scoped else base + "-use-" + key
-                if st.button("Use template", key=use_key, icon=":material/arrow_forward:"):
-                    return "use", item
+                direct = topic == "Small molecules" or key in SCREENING_WORKFLOWS
+                if st.button("Open canvas" if direct else "Use template", key=use_key, icon=":material/arrow_forward:"):
+                    return ("canvas" if direct else "use"), item
                 if scoped or (item.origin == "Lab" and key not in graphs.SHARED_TEMPLATE_STARTERS and not item.group):
                     if st.button("Copy or share…", key=base + "-copy-" + key, icon=":material/content_copy:",
                                  type="tertiary", help="Save a separate copy and choose who can use it"):
