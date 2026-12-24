@@ -28,8 +28,8 @@ SCREENING_STAGES = (
     ("Select hits by score", ("select_docking_hits",)),
     ("Assess docking poses", ("assess_selected_poses", "check_saved_poses")),
     ("Filter interactions", ("filter_pose_measurements",)),
-    ("Screen additional targets", ("screen_additional_target", "hybrid_counter_screen")),
-    ("Redock selected compounds", ("four_engine_redocking", "compare_docking", "compare_docking_cofolding")),
+    ("Screen additional targets", ("screen_additional_target", "screen_shortlist", "hybrid_counter_screen")),
+    ("Redock selected compounds", ("four_engine_redocking", "redock_shortlist", "compare_docking", "compare_docking_cofolding")),
     ("Compare target and engine results", ("target_panel", "saved_target_panel", "paired_pose_shortlist")),
     ("Choose a shortlist", ("rank_screening_hits", "docked_pose_shortlist")),
     ("Prepare complexes for MD", ("prepare_md_complex",)),
@@ -72,6 +72,7 @@ def _configure_panel(cards, base, preset):
         saved = start == stages.EVIDENCE
         st.caption({
             recipes.COMPOUNDS: "One compound set feeds every target. Choose each receptor and reference ligand in setup.",
+            stages.SHORTLIST: "Reuse only the passing compounds saved by an earlier pipeline. No new filtering.",
             stages.EVIDENCE: "Choose one saved pose collection per target in setup. No new docking or cofolding jobs.",
             stages.MEASUREMENTS: "Filter saved measurements, then run the chosen engines on the selected compounds.",
             stages.SCORES: "Set a score cutoff, assess the hits and filter them before comparing targets.",

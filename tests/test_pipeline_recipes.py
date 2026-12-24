@@ -49,7 +49,8 @@ def prepared(tmp_path, monkeypatch):
             if kind == "docked_pose_source":
                 params["target_contacts"] = [dict(residue="A:10:SER", interaction="hydrogen_bond")]
                 if params["pose_input"] != "Docking scores":
-                    params.update(source_job="campaign/demo", source_step="output")
+                    params.update(source_job="campaign/demo", source_step=node["id"] + "-poses" if
+                                  params["pose_input"] == "Saved engine poses" else "output")
                 elif any(e["target"] == node["id"] for e in graph["edges"]):
                     params["connected_score_threshold"] = -6.0
                 else:

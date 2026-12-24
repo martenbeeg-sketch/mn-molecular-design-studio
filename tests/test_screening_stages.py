@@ -51,6 +51,26 @@ def test_filter_saved_results_without_rerunning_assessment(saved, monkeypatch, a
     assert path.read_bytes() == original
     assert "campaign/measurements" not in json.dumps(graphs.template_draft(draft))
 
+    # Continue directly from the actual filter output. Never use a combined
+    # review table or a rejected/unresolved Results port as the new library.
+    job_catalog._upsert(runs_root(), run, refresh_artifacts=True)
+    ref = "campaign/" + run.name
+    assert set(stages.stages(ref, user, project, stages.SHORTLIST)) == {"select"}
+    for template in ("screen_shortlist", "redock_shortlist"):
+        graph = graphs.use_shared_pipeline_template(template)
+        settings = graph["nodes"][0]["data"]["params"]
+        settings.update(source_job=ref, source_step="select")
+        passing, _, _ = stages.restore_stage(settings, user, project)
+        assert [row["raw_metadata"]["compound_id"] for row in passing] == ["hit"]
+        for key in ("fail", "unresolved", "out"):
+            with pytest.raises(ValueError, match="available output"):
+                stages.restore_stage({**settings, "source_step": key}, user, project)
+    path = stages.resolve_stage(settings, user, project)
+    passing[0]["raw_metadata"]["selection"]["selected"] = False
+    path.write_text(json.dumps(passing[0]) + "\n")
+    with pytest.raises(ValueError, match="confirmed passing"):
+        stages.restore_stage(settings, user, project)
+
 
 def test_saved_output_respects_project_user_type_and_location(saved, api_data, tmp_path):
     user, project, draft, params = saved

@@ -41,6 +41,9 @@ def test_all_starting_points_use_registered_steps_and_retain_settings(start):
             assert nodes[key]["execution"]["batch_size"] == 50
         assert ("prepare" in nodes) == (start == recipes.LIBRARY)
         assert ("assess" in nodes) == (start in {stages.SCORES, recipes.LIBRARY})
+        if start == stages.SHORTLIST:
+            assert nodes["poses"]["params"]["pose_input"] == stages.SHORTLIST
+            assert "hits" not in nodes
 
 
 def test_panel_limits_and_legacy_pair_protection():
@@ -92,6 +95,17 @@ def test_reference_and_control_never_share_votes_or_unverified_negatives():
         list(panel.compare_panel(comparisons, params))
 
 
+def test_required_contact_is_visible_in_the_reference_pose():
+    data = {n["id"]: n["data"] for n in graphs.template_draft(recipes.target_panel())["nodes"]}
+    a, b = data["receptor-1-poses"], data["receptor-2-poses"]
+    a["params"]["criterion"] = "Require H-bond"
+    rows = [pose("A", "1", "reference", contact=True), pose("B", "1", "reference")]
+    groups = [(a, rows), (b, [pose("B", "1", "other")])]
+    result, = panel.compare_panel(groups, data["consensus"]["params"])
+    assert result["metrics"]["panel_pass"] == 1
+    assert result["raw_metadata"]["representative_engine"] == "A"
+
+
 def test_saved_panel_replays_authorised_engine_outputs_without_new_engine_jobs(api_data, monkeypatch):
     user, project = api_data["student"], api_data["project"]["id"]
     root = _make_run(SimpleNamespace(root=runs_root().parent / "db"), "campaign", "past",
@@ -109,6 +123,10 @@ def test_saved_panel_replays_authorised_engine_outputs_without_new_engine_jobs(a
         data[key]["params"].update(source_job="campaign/past", source_step=key + "-poses")
         data[key + "-poses"]["params"]["criterion"] = criterion
     job_catalog._upsert(runs_root(), root, refresh_artifacts=True)
+    data["receptor-2"]["params"]["source_step"] = "receptor-1-poses"
+    with pytest.raises(ValueError, match="different saved pose collection"):
+        graphs.validate_graph(draft, require_files=False)
+    data["receptor-2"]["params"]["source_step"] = "receptor-2-poses"
     draft["edges"].reverse()
     monkeypatch.setattr(runner, "_submit", lambda *a, **k: pytest.fail("No new tool job"))
     run = runner.run_graph_pipeline(draft, "Revisit panel", user["id"], project, reuse_completed=False)

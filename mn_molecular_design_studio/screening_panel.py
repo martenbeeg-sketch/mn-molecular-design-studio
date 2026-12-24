@@ -48,7 +48,7 @@ def validate_inputs(nodes, incoming, key):
         if len(sources) > 2:
             raise ValueError("Choose Target panel to compare more than two receptors.")
         return
-    slots = set()
+    slots, reused = set(), set()
     for source in sources:
         data = nodes[source]["data"]
         if data["kind"] != "ligand_pose_collection":
@@ -64,6 +64,13 @@ def validate_inputs(nodes, incoming, key):
             if parent["kind"] != "tile_pose_redocking":
                 # Imported or nested collections carry their own measured engines.
                 saved = True
+                if parent["kind"] == "docked_pose_source":
+                    settings = parent["params"]
+                    reference = (settings.get("source_job"), settings.get("source_step"))
+                    if all(reference):
+                        if reference in reused:
+                            raise ValueError("Choose a different saved pose collection for each target.")
+                        reused.add(reference)
                 continue
             settings = parent["params"]["workflow_parameters"]
             engines.add(settings.get("engine", "unidock_pro"))
@@ -83,8 +90,14 @@ def _evaluate(rows, expected, criterion, params):
     measurements = {"engines": len(engines)}
     if not models:
         return measurements, None
-    # Compare only within this target. Do not rank unlike engines by raw scores.
-    representative = max((row for row, _ in models), key=lambda row: (
+    # When a required contact is observed, keep a pose showing it for review.
+    # Never choose the representative by comparing scores from unlike engines.
+    candidates = [row for row, _ in models]
+    if criterion in CONTACTS:
+        metric, required = CONTACTS[criterion]
+        if required:
+            candidates = [row for row in candidates if row["metrics"].get(metric) is True] or candidates
+    representative = max(candidates, key=lambda row: (
         len(votes[row["candidate_id"]]), row["metrics"].get("posebusters_passed_all") is True,
         str(row["candidate_id"])))
     count = len(votes[representative["candidate_id"]])

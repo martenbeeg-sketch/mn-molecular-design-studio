@@ -10,7 +10,8 @@ SCORES = "Docking scores"
 POSES = "Selected poses"
 MEASUREMENTS = "Saved measurements"
 EVIDENCE = "Saved engine poses"
-MODES = [SCORES, POSES, MEASUREMENTS, EVIDENCE]
+SHORTLIST = "Saved shortlist"
+MODES = [SCORES, POSES, MEASUREMENTS, EVIDENCE, SHORTLIST]
 
 
 def _artifact(root, relative):
@@ -51,11 +52,17 @@ def stages(reference, user, project_id, mode):
                 kind == "results" and parents and all(
                     p["kind"] == "tile_pose_redocking" and p["params"]["workflow_parameters"].get("export_pose_geometry")
                     for p in parents))
-        else:
+        elif mode == SHORTLIST:
+            # The filter's normalized output holds only selected rows. Its
+            # downstream Results may include rejected and unresolved rows.
+            compatible = kind == "filter"
+        elif mode == MEASUREMENTS:
             compatible = kind == "ligand_pose_consensus" or (kind == "results" and any(
                 p["kind"] in {"docked_pose_assess", "docked_pose_rank", "tile_pose_redocking",
                               "tile_hybrid_pose_assessment", "ligand_pose_consensus", "compound_set_export",
                               "docked_pose_source", "filter"} for p in parents))
+        else:
+            raise ValueError("Choose a supported saved screening output.")
         if not compatible:
             continue
         try:
@@ -91,6 +98,15 @@ def restore_stage(params, user, project_id):
     if not rows or any(not row["raw_metadata"].get("compound_id") for row in rows):
         raise ValueError("The chosen output needs compound IDs on every row.")
     target = {}
+    if mode == SHORTLIST:
+        for row in rows:
+            metadata = row["raw_metadata"]
+            selection = metadata.get("selection") or {}
+            if (selection.get("selected") is not True or selection.get("status") != "pass"
+                    or selection.get("routed_to", "out") != "out"):
+                raise ValueError("The saved step contains a row without a confirmed passing decision.")
+            if not metadata.get("ligand_smiles"):
+                raise ValueError("Every shortlisted compound needs recorded ligand chemistry.")
     if mode == POSES:
         rules = normalize_contact_rules(params["target_contacts"])
         receptors = {row.get("target_pdb") for row in rows}

@@ -66,6 +66,8 @@ def _saved_input(values, user, project_id, key):
     from .job_catalog import search_jobs
 
     st.caption("Use an existing output from this project on this workstation. Earlier steps will not run again.")
+    if values["pose_input"] == screening_stages.SHORTLIST:
+        st.caption("Choose a filter step. Only its selected compounds continue. Rejected and unresolved rows stay in the original run.")
     query = st.text_input("Find a completed pipeline", key=key + "-pipeline-search")
     jobs = search_jobs(project_id=project_id, access_owner_id=user["id"], query=query,
                        accessible_project_ids=accessible_project_ids(user), access_admin=user.get("role") == "admin",

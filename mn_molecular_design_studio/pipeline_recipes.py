@@ -131,6 +131,15 @@ RECIPES = {
         "Screen another target", "Reuse selected compounds with another receptor and reference ligand. Review every outcome.",
         screening_recipes.screen_target,
     ),
+    "screen_shortlist": Recipe(
+        "Screen a saved shortlist", "Use the passing compounds from a completed pipeline on a new target.",
+        partial(screening_recipes.screen_target, saved=True),
+    ),
+    "redock_shortlist": Recipe(
+        "Redock a saved shortlist", "Send the saved passing compounds to four engines on one receptor. "
+        "Keep each engine’s poses available for comparison.",
+        screening_recipes.redock_shortlist,
+    ),
     "rank_screening_hits": Recipe(
         "Rank saved compounds", "Choose the ranking measurement, size and optional diversity limits. Defaults to 12 by engine agreement.",
         partial(screening_recipes.pose_stage, "rank"),

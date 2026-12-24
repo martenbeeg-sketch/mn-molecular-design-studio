@@ -8,7 +8,7 @@ ENGINES = {"unidock_pro": "Uni-Dock Pro Hybrid", "rosetta_ligand": "RosettaLigan
            "alphafold3": "AlphaFold 3", "mol1": "Mol-1"}
 COMPOUNDS = "Selected compounds"
 LIBRARY = "Compound library"
-PANEL_STARTS = [COMPOUNDS, stages.EVIDENCE, stages.MEASUREMENTS, stages.SCORES, LIBRARY]
+PANEL_STARTS = [COMPOUNDS, stages.SHORTLIST, stages.EVIDENCE, stages.MEASUREMENTS, stages.SCORES, LIBRARY]
 
 
 # Each stage uses the same keys whether it starts a draft or follows another
@@ -157,6 +157,12 @@ class _Screen:
             self.wire(source, port, outlet=port)
 
     def panel_input(self, start, center):
+        if start == stages.SHORTLIST:
+            self.step("poses", "docked_pose_source", "Choose saved shortlist", center, 0, pose_input=stages.SHORTLIST)
+            self.step("compounds", "compound_set_export", "Reuse selected compounds", center, 1)
+            self.wire("poses", "compounds")
+            self.group("Start with shortlisted compounds", 2)
+            return
         if start == COMPOUNDS:
             self.step("compounds", "compound_set_input", "Compounds to compare", center, 0)
             self.group_start += 1
@@ -304,10 +310,20 @@ def pose_stage(stage):
     return draft.graph
 
 
-def screen_target():
+def redock_shortlist():
     draft = _Screen()
+    draft.panel_input(stages.SHORTLIST, 1.5)
+    draft.redock("target", 0, "compounds", paired=False)
+    return draft.graph
+
+
+def screen_target(*, saved=False):
+    draft = _Screen()
+    if saved:
+        draft.panel_input(stages.SHORTLIST, 1)
     draft.receptor("target", 0, 0)
-    draft.step("compounds", "compound_set_input", "Selected compounds", 2, 0)
+    if not saved:
+        draft.step("compounds", "compound_set_input", "Selected compounds", 2, 0)
     draft.step("dock", "tile_hybrid_pose_assessment", "Screen and assess", 1, 1, batch=500)
     draft.inputs("dock", "target", "compounds")
     draft.step("output", "results", "Review poses and measurements", 1, 2)

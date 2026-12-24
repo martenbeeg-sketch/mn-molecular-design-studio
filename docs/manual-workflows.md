@@ -385,6 +385,13 @@ the results. The score distribution and measurement previews sample the
 input. The saved source stays unchanged when you run a new filter. Earlier
 runs without retained geometry cannot supply a pose comparison.
 
+To keep exactly the compounds selected at a previous step, choose
+**Screen a saved shortlist** in stage 7, **Redock a saved shortlist** in
+stage 8 or **Saved shortlist** under **Start from** in stage 9. Choose the
+filter that made the selection, even if it was in the middle of a pipeline.
+Only compounds with a passing decision and recorded chemistry continue.
+Choose **Saved measurements** instead if you want to change the filter.
+
 **Compare several targets** under stage 9
 
 1. Expand **Configure target comparison**. Choose an input and 2–10 targets.
