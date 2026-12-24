@@ -120,6 +120,23 @@ async function layout(browser) {
     console.log("PASS campaign status and counts match in Runs and My Results");
     console.log("PASS student run monitor, recorded pairs and Results handoff");
     console.log("PASS Compact student layout and Full student permissions");
+    await navigate("projects", "Projects");
+    // Drop desktop hover help before simulating a phone with a collapsed sidebar.
+    await page.mouse.move(600, 150);
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 390, height: 850 });
+    await ready();
+    const expand = page.getByTestId("stExpandSidebarButton");
+    if (await expand.isVisible()) await expand.click();
+    await click("studio-guide");
+    const guide = page.getByTestId("stPopoverBody").filter({ hasText: "Find your class" });
+    await text("Try an example without running a job", guide).click();
+    await ready();
+    const tip = await text("Preview example data", guide).boundingBox();
+    assert(tip && tip.x >= 0 && tip.x + tip.width <= 390 && tip.y >= 0 && tip.y + tip.height <= 850);
+    await page.keyboard.press("Escape");
+    await guide.waitFor({ state: "hidden" });
+    console.log("PASS student guide on a narrow screen");
 }
 
 async function firstRun(browser) {
@@ -152,6 +169,12 @@ async function pipeline(browser) {
     await text("Chemistry", folder()).click();
     await ready();
     await click("datasets-select-page");
+    await click("studio-guide");
+    const guide = page.getByTestId("stPopoverBody").filter({ hasText: "Choose your inputs" });
+    await text("Missing a project or dataset?", guide).click();
+    await text("A project link alone", guide).waitFor();
+    await page.keyboard.press("Escape");
+    await guide.waitFor({ state: "hidden" });
     await click("data-browser-selection-actions");
     await review("2 molecules");
     await page.getByRole("radio", { name: "Build a pipeline" }).click();
@@ -236,6 +259,15 @@ async function access(browser) {
     assert.doesNotMatch(await main().innerText(), /class-exercise/);
     await login(browser, "instructor");
     await key("nav-settings").waitFor();
+    await navigate("settings", "Settings");
+    await text("Workstation health").waitFor();
+    await click("settings-check-queues");
+    await text("No scheduler report").waitFor();
+    await click("studio-guide");
+    const guide = page.getByTestId("stPopoverBody").filter({ hasText: "Check a workstation" });
+    await guide.waitFor();
+    await page.keyboard.press("Escape");
+    await guide.waitFor({ state: "hidden" });
     await openResult();
     await text("No linked dataset").waitFor();
     await click("job-collection-");

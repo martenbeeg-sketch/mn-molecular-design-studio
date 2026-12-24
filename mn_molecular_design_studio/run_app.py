@@ -382,6 +382,8 @@ with st.sidebar:
 
     project_context.render(CURRENT_USER, PAGE_PROJECTS)
     render_workspace_navigation(CURRENT_USER, development=is_development_mode())
+    from mn_molecular_design_studio.getting_started_ui import studio_guide
+    studio_guide(st.session_state["page"])
 
     if CURRENT_USER.get("role") == "admin":
         st.divider()

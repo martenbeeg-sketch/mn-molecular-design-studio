@@ -1,6 +1,9 @@
 # MN Molecular Design Studio
 
-Start with the [manual workflow guide](docs/manual-workflows.md) to review an
+New to Studio? Follow the [student quick start](docs/student-quick-start.md)
+or open **Studio guide** in the sidebar.
+
+Use the [manual workflow guide](docs/manual-workflows.md) to review an
 import, build and check a draft, investigate a run, or filter saved measurements.
 
 For authenticated REST access, external library/results queries, file exports
