@@ -9,6 +9,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 CANVAS = ROOT / "mn_molecular_design_studio/components/pipeline_editor/frontend"
 CHECKS = [
+    "test_pipeline_templates.py",
+    "test_pipeline_template_library.py",
+    "test_pipeline_recipes.py",
+    "test_pipeline_template_journey.py",
+    "test_pipeline_monitor.py",
     "test_pipeline_graph_student_workflow.py",
     "test_pipeline_node_parity.py",
     "test_pipeline_saved_inputs.py",

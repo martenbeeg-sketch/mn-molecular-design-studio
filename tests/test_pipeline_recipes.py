@@ -59,6 +59,33 @@ def test_recipe_is_connected_ready_and_reusable(key, prepared):
     assert clean["nodes"] == original["nodes"]
 
 
+@pytest.mark.parametrize("key", RECIPES)
+def test_each_recipe_opens_run_setup_and_monitor_without_submitting(key, prepared):
+    from streamlit.testing.v1 import AppTest
+    from mn_molecular_design_studio.pipeline_monitor import monitor_graph
+    from mn_molecular_design_studio.pipeline_run_preview import step_labels
+
+    graph = prepared(key)
+    app = AppTest.from_string("""
+import streamlit as st
+from mn_molecular_design_studio.pipeline_graph_ui import _render_pipeline_run_setup
+
+def unexpected(*args):
+    raise AssertionError("Opening Run setup must never submit a job")
+
+_render_pipeline_run_setup("recipe", "project", st.session_state.graph, unexpected, True)
+""")
+    app.session_state.graph = graph
+    app.run()
+    assert not app.exception
+    assert not app.button(key="recipe-submit-run").disabled
+    # A queued controller has its submitted graph before it publishes execution receipts.
+    monitor = monitor_graph("campaign/queued", {"status": "queued"}, graph, {})
+    assert {card["id"]: card["label"] for card in monitor["cards"]} == step_labels(graph)
+    assert all(card["status"] == "Pending" for card in monitor["cards"])
+    assert len(monitor["edges"]) == len(graph["edges"])
+
+
 def _review_rows(graph):
     return execution_rows(review_pipeline(graph), read_path=lambda path, _: Path(path), names={})
 
