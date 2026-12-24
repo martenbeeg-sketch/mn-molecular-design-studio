@@ -1657,6 +1657,14 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
     def complete(node_id, output, key, status="completed"):
         from mn_molecular_design_studio import candidate_sets
         category = NODE_CATALOG[nodes[node_id]["data"]["kind"]]["category"]
+        if nodes[node_id]["data"]["kind"] == "tile_complex_prepare" and "tile_artifact" in output:
+            # A cached preparation can be shared by multiple drafts. Bind the
+            # ligand from this graph's verified input, never a cached selection.
+            artifact = output["tile_artifact"] = dict(output["tile_artifact"])
+            artifact.pop("md_pose", None)
+            if pose := node_states[node_id].get("selected_md_pose"):
+                artifact["md_pose"] = pose
+                key = fingerprint(kind, pose, [key])
         source_parents = [output_for_edge(edge) for edge in plan["incoming_edges"][node_id]
                           if edge["source"] in outputs and not (
                               nodes[node_id]["data"]["kind"] == "prediction_af3_cuda" and edge["targetHandle"] == "target")]
@@ -1878,6 +1886,29 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                                    if edge["source"] in parents and edge["source"] in outputs]
                     upstream = [output_for_edge(edge) for edge in input_edges]
                     source = upstream[0] if upstream else {}
+                    prepare_pose = kind == "tile_complex_prepare" and parents and nodes[parents[0]]["data"]["kind"] == "filter"
+                    if kind != "results" and (any(item.get("no_md_pose") for item in upstream)
+                                              or prepare_pose and source.get("candidate_count") == 0):
+                        current["stop_reason"] = "No passing reference pose for MD."
+                        complete(node_id, {"no_md_pose": True}, fingerprint(kind, {"no_md_pose": True},
+                                 [item["fingerprint"] for item in upstream]), "skipped")
+                        progressed = True
+                        continue
+                    if prepare_pose:
+                        from mn_molecular_design_studio.cluster.candidate_batches import actor
+                        from mn_molecular_design_studio.screening_md import select_pose
+
+                        selected_rows = _absolute_candidates(source)
+                        user = actor(owner_id, project_id, allow_development=bool(
+                            read_json(parent / "metadata.json").get("studio_development_mode")))
+                        chosen = select_pose(selected_rows, parent, current, user, project_id,
+                                             [node_states[a] for a in ancestors_of(node_id)], persist)
+                        if chosen is None:
+                            current.update(status="running", wait_reason="Retrieving the selected pose from its workstation.")
+                            continue
+                        current.pop("wait_reason", None)
+                        current["selected_md_pose"] = chosen
+                        upstream[0] = source = {**source, "target": {"target_pdb": chosen["source_pdb"]}}
                     target_input = source.get("target") or {}
                     if ((overrides := interface_overrides.get(node_id)) and target_input.get("target_pdb")
                             and not target_input.get("target_sequence")

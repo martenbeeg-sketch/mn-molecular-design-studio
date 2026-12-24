@@ -988,12 +988,17 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
     parents = {item["id"]: item["data"] for item in graph["nodes"]}
     sources = {}
     prepared_source = None
+    pose_input = False
     for edge in graph["edges"]:
         if edge["target"] == node["id"] and edge["source"] in parents:
             parent = parents[edge["source"]]
             for name in connected_parameter_names(tile, edge.get("targetHandle", "in")):
                 sources[name] = parent["label"]
                 if name == "complex_pdb" and parent.get("kind") == "tile_complex_prepare":
+                    from .screening_md import pose_preparation
+                    pose_input = tile.output == "md_trajectory" and pose_preparation(graph, edge["source"])
+                    if pose_input:
+                        sources.update(ligand_sdf=parent["label"], ligand_key=parent["label"])
                     prepared_source = parent.get("params", {}).get("workflow_parameters", {}).get("source_pdb") or ""
     amber_source = sources.get("prepared_amber_system_file") if tile.workflow in OPENMM_MD_WORKFLOWS else None
     if amber_source:
@@ -1127,6 +1132,9 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         with st.container(border=True):
             st.markdown("**Source structure**")
             if "source_pdb" in sources:
+                from .screening_md import pose_preparation
+                if pose_preparation(graph, node["id"]):
+                    st.caption("The filter supplies one passing reference pose. Its bound ligand continues with the complex.")
                 if connected_target is not None:
                     source = readable_input_path(connected_target.get("target_pdb"), ("pdb", "ent"))
                 else:
@@ -1153,7 +1161,11 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             MOLECULAR_INPUT_FIELDS, render_amber_parameters, render_inputs,
         )
 
-        if not amber_source:
+        if pose_input:
+            st.info("The selected pose supplies the prepared complex, matching ligand SDF and bound residue at run time.")
+            for name in ("complex_pdb", "ligand_sdf", "ligand_key"):
+                values.pop(name, None)
+        elif not amber_source:
             prepared_output = next((item.output for item in preview_inputs
                                     if item.artifact_type == "prepared_complex" and item.output), {})
             prepared = readable_input_path((prepared_output.get("tile_artifact") or {}).get("path"), ("pdb", "ent"))

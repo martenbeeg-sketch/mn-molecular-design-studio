@@ -237,6 +237,8 @@ def run_pose_redocking(
                         if geometry:
                             raw["pose_reference_sha256"] = receptor_digest
                             raw["pose_geometry"] = geometry
+                            raw["pose_file_digests"] = {"complex": file_digest(directory / relative),
+                                                        "ligand": file_digest(minimized_ligand)}
             assessed[raw["compound_id"]] = row
 
     output = []

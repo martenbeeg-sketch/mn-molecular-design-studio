@@ -183,7 +183,7 @@ def ligand_mode_fields(tile: TileWorkflow, mode: str) -> tuple[str, ...]:
 
 
 def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set[str], *, runnable: bool,
-                        design_mode: str = "", amber_preparation: dict | None = None) -> None:
+                        design_mode: str = "", amber_preparation: dict | None = None, pose_input=False) -> None:
     parameters = dict(parameters_for(tile.workflow))
     unknown = set(settings) - parameters.keys()
     if unknown:
@@ -196,6 +196,8 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
         supplied.update(connected_parameter_names(tile, port))
     if "target" in connected_ports:
         supplied.add("chain_id")
+    if pose_input:
+        supplied.update(("ligand_sdf", "ligand_key"))
     mode_fields = ligand_mode_fields(tile, design_mode)
     missing = [name for name, required in parameters.items() if (required or name in mode_fields) and name not in supplied]
     if runnable and missing:
@@ -386,6 +388,12 @@ def workflow_request(tile: TileWorkflow, settings: dict, inputs: dict, name: str
                 continue
             key = ARTIFACT_INPUT_FIELDS[handle]
             parameters[key] = artifact["path"]
+            if handle == "complex" and artifact.get("md_pose") and tile.output == "md_trajectory":
+                from .screening_md import ligand_inputs
+
+                if "ligand" in inputs or inherit_amber:
+                    raise ValueError("A selected MD pose already supplies its bound ligand.")
+                parameters.update(ligand_inputs(artifact))
             if handle == "features" and artifact.get("library_id"):
                 parameters["library_id"] = artifact["library_id"]
     if "job_name" in accepted:

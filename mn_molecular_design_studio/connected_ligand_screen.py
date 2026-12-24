@@ -258,6 +258,7 @@ def compare_poses(alpha_rows, beta_rows, params):
         if selected:
             raw = selected["raw_metadata"]
             record["raw_metadata"].update(ligand_smiles=raw.get("ligand_smiles"), worker_structure=raw.get("worker_structure"),
+                                          pose_file_digests=raw.get("pose_file_digests"),
                                           representative_engine=selected["metrics"].get("pose_engine"))
             if a_rmsd is not None:
                 count = len(a_votes[selected["candidate_id"]])

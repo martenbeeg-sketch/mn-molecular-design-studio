@@ -30,6 +30,7 @@ MEASURES = {
 def metrics_for(collections):
     for field, label, unit in (("panel_pass", "All target criteria met", "0 or 1"),
                                ("panel_evaluated_count", "Targets evaluated", "count"),
+                               ("primary_posebusters_pass", "Reference pose passes PoseBusters", "0 or 1"),
                                ("primary_consensus_engine_count", "Agreeing reference engines", "count")):
         yield dict(field=field, label=label, unit=unit, method=PANEL)
     for data in collections:
@@ -183,10 +184,13 @@ def compare_panel(collections, params):
                 if index == 0:
                     source = selected["raw_metadata"]
                     raw.update(worker_structure=source.get("worker_structure"),
+                               pose_file_digests=source.get("pose_file_digests"),
                                ligand_smiles=source.get("ligand_smiles") or source["pose_geometry"]["smiles"],
                                representative_engine=selected["metrics"]["pose_engine"])
                     if "agreeing_engines" in values:
                         metrics["primary_consensus_engine_count"] = values["agreeing_engines"]
+                    if "posebusters_pass" in values:
+                        metrics["primary_posebusters_pass"] = values["posebusters_pass"]
         metrics["panel_evaluated_count"] = sum(d is not None for d in decisions)
         if None not in decisions:
             metrics["panel_pass"] = int(all(decisions))

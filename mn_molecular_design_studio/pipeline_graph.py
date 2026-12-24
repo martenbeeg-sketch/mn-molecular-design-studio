@@ -3059,6 +3059,16 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
             linked = {edge.get("targetHandle", "in"): edge["source"] for edge in incoming_edges[node_id]}
             if node_id in contact_inputs and not node["data"]["params"]["workflow_parameters"].get("contact_residue"):
                 raise PipelineInputError(node_id, "Set the contact residue in author numbering (chain:number:name).")
+            from .screening_md import pose_preparation, validate_selection
+            if kind == "tile_complex_prepare" and "target" in linked and not allow_incomplete:
+                parent_kind = nodes[linked["target"]]["data"]["kind"]
+                if parent_kind == "filter":
+                    validate_selection(nodes, incoming_edges, node_id)
+                elif NODE_CATALOG[parent_kind]["outputs"][0]["type"] == "candidates":
+                    raise PipelineInputError(node_id, "Connect a structure or a single filtered reference pose.")
+            pose_input = (kind in OPENMM_MD_NODES or kind == "tile_md_gromacs") and pose_preparation(graph, linked.get("complex"))
+            if pose_input and {"ligand", "amber_system"} & linked.keys():
+                raise PipelineInputError(node_id, "The selected pose supplies its matching ligand. Disconnect the separate ligand or Amber system.")
             amber_preparation = None
             if kind in OPENMM_MD_NODES and "amber_system" in linked:
                 amber_preparation = nodes[linked["amber_system"]]["data"]["params"]["workflow_parameters"]
@@ -3066,6 +3076,7 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
                 tile_workflows.validate_parameters(
                     tile_workflows.TILES[kind], node["data"]["params"]["workflow_parameters"],
                     set(linked), runnable=require_inputs, amber_preparation=amber_preparation,
+                    pose_input=pose_input,
                     design_mode=node["data"]["params"].get("ligand_design_mode", ""),
                 )
             except ValueError as exc:
@@ -4098,7 +4109,7 @@ for _kind, _tile in tile_workflows.TILES.items():
         if _port["id"] == "structures":
             _port.update(accepts=["structure_set", "target"], label="Starting structures")
     if _kind == "tile_complex_prepare":
-        _node["inputs"][0].update(label="Structure to prepare", accepts=["target", "prepared_complex"])
+        _node["inputs"][0].update(label="Structure to prepare", accepts=["target", "prepared_complex", "candidates"])
     if _kind == "tile_af3_jax":
         _node["inputs"][0]["label"] = "Protein template"
     if _kind == "tile_tmol":

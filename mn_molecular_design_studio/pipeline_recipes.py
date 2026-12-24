@@ -107,6 +107,18 @@ def _gromacs():
 
 
 RECIPES = {
+    "hit_selection": Recipe(
+        "Hit selection and interaction analysis",
+        "Start with a docking run. Select hits by score, assess contacts and check geometry. "
+        "Review passing, rejected and unresolved compounds separately.",
+        screening_recipes.hit_selection,
+    ),
+    "library_to_md": Recipe(
+        "Library to MD and trajectory analysis",
+        "Screen a library, compare two targets and rank the passing poses. Run OpenMM on one "
+        "selected reference complex and analyze the trajectory. Review the MD settings before Run.",
+        screening_recipes.library_to_md,
+    ),
     "prepare_compounds": Recipe(
         "Prepare a compound library", "Prepare compounds and fingerprints for reuse. Stop before clustering.",
         partial(screening_recipes.single_tool, "tile_prepare_library", "Prepare library and fingerprints"),

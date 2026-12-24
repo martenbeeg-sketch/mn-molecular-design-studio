@@ -56,6 +56,8 @@ def prepared(tmp_path, monkeypatch):
                 else:
                     params["docking_sources"] = [dict(source_job="campaign/demo", field="vina_score",
                                                       direction="lower", threshold=-6.0)]
+            if kind == "tile_complex_prepare" and any(edge["target"] == node["id"] for edge in graph["edges"]):
+                params["workflow_parameters"].pop("source_pdb", None)
             if kind in {"tile_pose_redocking", "tile_hybrid_pose_assessment"}:
                 options = params["workflow_parameters"]
                 options.update(center_x=1., center_y=2., center_z=3., target_numbering_file="map.json",
@@ -207,7 +209,8 @@ def test_student_can_preview_and_fork_recipes_without_publishing(api_data):
     assert client.post(base + "/save", json={"graph": draft, "name": "Student"}, headers=reader).status_code == 403
 
 
-@pytest.mark.parametrize("key", ["library_to_md_shortlist", "paired_pose_shortlist", "hybrid_counter_screen", "target_panel"])
+@pytest.mark.parametrize("key", ["library_to_md_shortlist", "paired_pose_shortlist", "hybrid_counter_screen",
+                                "target_panel", "library_to_md", "library_to_md_empty"])
 def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monkeypatch):
     """Run the actual scheduler graph and filters with synthetic worker responses."""
     from rdkit import Chem
@@ -217,7 +220,27 @@ def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monke
     from mn_molecular_design_studio.engine.workflow_engine.workflows import graph_pipeline as runner
     from mn_molecular_design_studio.ligand_compounds import load_compound_set
 
-    graph = prepared(key)
+    md = key in {"library_to_md", "library_to_md_empty"}
+    graph = prepared("library_to_md" if md else key)
+    if md:
+        from mn_molecular_design_studio import md_sources, md_pipeline, runtime
+        from mn_molecular_design_studio.cluster import config
+        from mn_molecular_design_studio.cache_provenance import file_digest
+        by_id = {node["id"]: node["data"]["params"] for node in graph["nodes"]}
+        by_id["receptor-2-poses"]["criterion"] = "Avoid H-bond"
+        if key == "library_to_md_empty":
+            by_id["md-pick"]["rules"][0]["value"] = 2
+        monkeypatch.setattr(config, "identity", lambda: "local")
+        monkeypatch.setattr(runtime, "runs_root", lambda: tmp_path)
+        redock = tmp_path / "ligand-docking" / "redock"
+        refined = redock / "artifacts/assessment/artifacts/steps/rosetta_fastrelax/artifacts/analysis/item_000001"
+        refined.mkdir(parents=True)
+        md_jobs = []
+        monkeypatch.setattr(md_sources, "discover_source_options", lambda job: [
+            {"option_id": "production", "topology_paths": [Path(job["run_dir"]) / "top.pdb"]}])
+        monkeypatch.setattr(md_pipeline, "source_output", lambda p, **kw: {
+            "md_source": {"source_run_dir": p["source_run_dir"], "topology_path": str(tmp_path / "simulate/top.pdb"),
+                          "trajectory_path": str(tmp_path / "simulate/production.xtc")}})
     if key == "target_panel":
         by_id = {node["id"]: node["data"]["params"] for node in graph["nodes"]}
         by_id["receptor-1-poses"]["criterion"] = "Engine agreement"
@@ -227,6 +250,12 @@ def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monke
     sdf = tmp_path / "example.sdf"
     with Chem.SDWriter(str(sdf)) as writer:
         writer.write(ligand)
+    if md:
+        pdb = refined / "refined_complex.pdb"
+        bound = refined / "refined_ligand.sdf"
+        bound.write_bytes(sdf.read_bytes())
+        pdb.write_text("\n".join(line[:17] + "LIG X   1" + line[26:] for line in
+                                 Chem.MolToPDBBlock(ligand).splitlines() if line.startswith("HETATM")) + "\nEND\n")
     csv = tmp_path / "library.csv"
     csv.write_text("id,smiles\nyes,CCO\nno,CC\nunknown,CO\n")
     for node in graph["nodes"]:
@@ -264,6 +293,29 @@ def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monke
                                          pose_geometry=dict(smiles="CCO", xyz=[[0,0,0],[1,0,0],[2,1,0]])))
 
     def prepare(request, parent, node, **kwargs):
+        if md and node["id"] in {"md-prepare", "simulate", "analyze"}:
+            from test_md_pipeline import _analysis_child
+            settings = request["parameters"]
+            md_jobs.append(node["id"])
+            child = tmp_path / node["id"]
+            child.mkdir()
+            runner.write_json(child / "metadata.json", {"status": "completed", "success": True})
+            prepared_path = tmp_path / "md-prepare/prepared.pdb"
+            if node["id"] == "md-prepare":
+                assert Path(settings["source_pdb"]) == pdb
+                prepared_path.write_bytes(pdb.read_bytes())
+                runner.write_json(child / "result.json", {"success": True, "outputs": {"prepared_complex": str(prepared_path)}})
+            elif node["id"] == "simulate":
+                assert Path(settings["complex_pdb"]) == prepared_path
+                assert Path(settings["ligand_sdf"]) == bound
+                assert settings["ligand_key"] == "LIG|X|1|_"
+                (child / "production.xtc").write_bytes(b"synthetic")
+                (child / "top.pdb").write_bytes(pdb.read_bytes())
+                runner.write_json(child / "result.json", {"success": True})
+            else:
+                assert Path(settings["trajectory_path"]) == tmp_path / "simulate/production.xtc"
+                return _analysis_child(tmp_path)
+            return child
         field = {"prepare": "feature_manifest", "centroids": "centroid_manifest"}[node["id"]]
         child = tmp_path / node["id"]
         child.mkdir()
@@ -296,7 +348,14 @@ def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monke
             assert {row["compound_id"] for row in load_compound_set(Path(path))["compounds"]} == {"yes", "no", "unknown"}
         if node["data"]["kind"] == "tile_pose_redocking":
             assert workflow["export_pose_geometry"]
-        rows = list(poses(workflow.get("engine", "screen"), node["id"].startswith(("counter", "receptor-3-"))))
+        rows = list(poses(workflow.get("engine", "screen"), node["id"].startswith(
+            ("counter", "receptor-2-" if md else "receptor-3-"))))
+        if md and node["id"].startswith("receptor-1-"):
+            current["batches"] = [{"job_run_dir": str(redock), "status": "completed"}]
+            for row in rows:
+                row["raw_metadata"].update(
+                    worker_structure="cluster://local/" + str(pdb.relative_to(tmp_path)),
+                    pose_file_digests={"complex": file_digest(pdb), "ligand": file_digest(bound)})
         return runner._local_source(parent, node["id"], rows), "completed"
 
     monkeypatch.setattr(candidate_execution, "tick", simulate)
@@ -312,6 +371,14 @@ def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monke
     pairs = [(r["raw_metadata"]["pipeline_result_node"], r["raw_metadata"]["compound_id"]) for r in rows]
     if key != "hybrid_counter_screen":
         assert sorted(pairs) == [("fail", "no"), ("out", "yes"), ("unresolved", "unknown")]
+        if md:
+            if key == "library_to_md_empty":
+                assert not md_jobs
+                assert all(state["nodes"][step]["status"] == "skipped" for step in ("md-prepare", "simulate", "analyze"))
+            else:
+                assert md_jobs == ["md-prepare", "simulate", "analyze"]
+                assert state["nodes"]["md-prepare"]["selected_md_pose"]["compound_id"] == "yes"
+                assert runner.read_json(run / "result.json")["outputs"]["md_analyses"][0]["kind"] == "md_analysis"
     else:
         assert pairs == [("output", "yes")]
 

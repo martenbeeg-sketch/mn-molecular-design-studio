@@ -209,7 +209,7 @@ class _Screen:
         self.group(f"{name} · {criterion}", 0)
 
 
-def target_panel(targets=None, *, start=COMPOUNDS):
+def target_panel(targets=None, *, start=COMPOUNDS, simulate=False):
     """Names are display labels. No receptor, residue or library identity is baked in."""
     if targets is None:
         targets = [(f"Target {i}", list(ENGINES)[:2], panel.REPORT) for i in range(1, 4)]
@@ -242,7 +242,43 @@ def target_panel(targets=None, *, start=COMPOUNDS):
     draft.step("shortlist", "filter", "Check target criteria", center, 1, metric="panel_pass", operator=">=", threshold=1)
     draft.wire("consensus", "shortlist")
     draft.outputs("shortlist", "Shortlist for review", center, 2)
-    draft.group("Review before starting MD", 3)
+    if simulate:
+        draft.graph["name"] = "Library to MD and trajectory analysis"
+        # Leave the full comparison and its three review sets available even
+        # if no compound qualifies for the separate single-pose MD branch.
+        draft.step("md-pick", "filter", "Select MD pose", center + 2.5, 2,
+                   rules=[dict(field="primary_posebusters_pass", operator=">=", value=1)],
+                   ranking_metric="primary_consensus_engine_count", higher_is_better=True, limit=1)
+        draft.wire("shortlist", "md-pick")
+        draft.step("md-prepare", "tile_complex_prepare", "Prepare complex", center + 2.5, 3)
+        draft.wire("md-pick", "md-prepare", "target")
+        draft.step("simulate", "tile_md_openmm", "OpenMM · selected complex and ligand", center + 2.5, 4)
+        draft.wire("md-prepare", "simulate", "complex")
+        draft.step("analyze", "md_analysis", "Analyze trajectory", center + 2.5, 5)
+        draft.wire("simulate", "analyze")
+        draft.step("md-results", "results", "MD analysis results", center + 2.5, 6)
+        draft.wire("analyze", "md-results")
+        draft.group("Compare targets and simulate one selected complex", 7)
+    else:
+        draft.group("Review before starting MD", 3)
+    return draft.graph
+
+
+def library_to_md():
+    engines = list(ENGINES)[:2]
+    return target_panel([("Reference", engines, panel.AGREEMENT), ("Comparison", engines, panel.REPORT)],
+                        start=LIBRARY, simulate=True)
+
+
+def hit_selection():
+    draft = _Screen()
+    draft.step("poses", "docked_pose_source", "Select hits by score", 1, 0, pose_limit_per_run=0)
+    draft.step("assess", "docked_pose_assess", "Assess poses and interactions", 1, 1, batch=500)
+    draft.wire("poses", "assess")
+    draft.step("select", "filter", "Choose contact and geometry rules", 1, 2,
+               metric="posebusters_failed_test_count", operator="<=", threshold=0)
+    draft.wire("assess", "select")
+    draft.outputs("select", "Selected hits", 1, 3)
     return draft.graph
 
 
