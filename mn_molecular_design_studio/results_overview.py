@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from .result_summary import summarize
+from .pipeline_outcome import WITH_ISSUES, completed_with_issues
 from .results_calendar_ui import _submission_time
 from .run_listing_ui import status_group
 
@@ -85,6 +86,8 @@ def overview_item(row, *, project, tool, name="", status="", files="", workstati
         tool = f"{tool} · Collection"
     else:
         details = _local_details(row, local_root) if local_root is not None else None
+        if completed_with_issues(row, result=(details or {}).get("result"), local_root=local_root):
+            state = WITH_ISSUES
         summary = summarize(row, details)
         facts = _highlights(summary)
         if steps:
@@ -100,6 +103,7 @@ def overview_item(row, *, project, tool, name="", status="", files="", workstati
                 facts = ["Open for details"]
     return {
         "title": title, "tool": tool, "project": project, "date": date, "status": state,
+        "issues": state == WITH_ISSUES,
         "matched_tool": matched_tool,
         "group": group, "facts": facts, "files": files, "workstation": workstation,
         "steps": bool(steps), "action": "Jobs" if collection else "Open",
@@ -205,7 +209,7 @@ export default function({data,parentElement,setTriggerValue}) {
     if(!v.facts.length) add(facts,'sub','—')
     v.facts.forEach((text,i)=>add(facts,i?'sub':'',text))
     const result=add(row,'cell result')
-    add(result,'state',v.status).dataset.group=v.group
+    add(result,'state',v.status).dataset.group=v.issues ? 'Needs attention' : v.group
     if(v.files) add(result,'sub',v.files)
     if(v.workstation) add(result,'sub',v.workstation)
     const actions=add(row,'actions')

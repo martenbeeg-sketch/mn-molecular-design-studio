@@ -51,6 +51,7 @@ def render_summary(panel, summary, *, tool, pipeline="", context=(), run_id="", 
     """Render the same compact header before and after a workstation inspection."""
     from .result_views import REVIEWS
     from .run_listing_ui import status_group
+    from .pipeline_outcome import WITH_ISSUES
 
     def text(value):
         return escape(str(value))
@@ -64,6 +65,8 @@ def render_summary(panel, summary, *, tool, pipeline="", context=(), run_id="", 
     info = dict(context)
     status = str(info.get("Status") or "")
     tone = {"Completed": "ok", "Active": "active", "Needs attention": "issue"}.get(status_group(status), "")
+    if status == WITH_ISSUES:
+        tone = "issue"
     heading = " · ".join(dict.fromkeys(str(s) for s in (summary.profile.label, tool) if s))
     meta = " · ".join(str(info[key]) for key in ("Project", "Workstation", "Time elapsed") if info.get(key))
     visible, all_values = _main_measurements(summary)

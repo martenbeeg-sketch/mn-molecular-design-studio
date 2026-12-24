@@ -129,3 +129,26 @@ def test_live_batches_stay_live_and_disconnected_history_is_honest(saved):
         view = project_steps("campaign/parent", row, {}, execution)
         assert view["steps"][0]["worker_batch_statuses"] == {expected: 1}
     assert not (history.config.home() / "coordinator.sqlite3").exists()
+
+
+def test_peer_inspection_carries_the_linked_report_without_editing_results(saved, monkeypatch):
+    from mn_molecular_design_studio.cluster.agent import Agent
+    from mn_molecular_design_studio.engine.workflow_engine.services import local_automation
+
+    parent, execution, directory, _ = saved
+    parent.update(tool="visual_pipeline", task_group="campaign", run_dir=str(directory))
+    monkeypatch.setattr(history.config, "identity", lambda: "here")
+    outputs = {"pipeline_nodes": execution["nodes"], "comparison_status": "partial"}
+    monkeypatch.setattr(local_automation, "inspect_job", lambda *a, **kw: {
+        "job": parent, "metadata": {}, "input": {}, "result": {"outputs": outputs},
+        "candidates": [], "candidate_count": 0, "campaign_result_path": None,
+    })
+    command = dict(kind="inspect", job_id="job", id="inspect", owner_id="owner",
+                   payload={"local_reference": "campaign/parent"})
+    response, error = Agent().execute(command)
+    assert not error
+    receipt = response["pipeline_history"]
+    assert "sensitive" not in json.dumps(receipt)
+    recorded = {"nodes": response["result"]["outputs"]["pipeline_nodes"]}
+    assert campaign_progress(recorded, "completed") is None
+    assert campaign_progress(history.with_history(recorded, receipt), "completed")["linked"]

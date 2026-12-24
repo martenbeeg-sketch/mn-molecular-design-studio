@@ -7,6 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from mn_molecular_design_studio import pipeline_run_results
+from mn_molecular_design_studio.pipeline_outcome import ISSUES as _ISSUES
 from mn_molecular_design_studio.pipeline_display import prediction_label, recorded_predictions, step_labels
 from mn_molecular_design_studio.cluster import config
 from mn_molecular_design_studio.data_browser_table import table_csv
@@ -48,12 +49,14 @@ def _status(value):
     return str(value or "unknown").replace("_", " ").capitalize()
 
 
-_ISSUES = {"failed", "blocked", "cancelled", "canceled", "interrupted", "partial", "lost", "aborted", "error"}
-
-
 def _needs_review(step):
     return step["status"].lower() in _ISSUES or any(
         count and status.lower() in _ISSUES for status, count in step["worker_batch_statuses"].items())
+
+
+def _review_count(issues, steps):
+    verb = "needs" if len(issues) == 1 else "need"
+    return f"{len(issues):,} of {len(steps):,} steps {verb} review."
 
 
 def _step_controls(steps, key):
@@ -62,7 +65,7 @@ def _step_controls(steps, key):
     issues = [step for step in steps if _needs_review(step)]
     if issues:
         message, jump = st.columns([3, 2], vertical_alignment="center")
-        message.warning(f"{len(issues):,} of {len(steps):,} steps have a recorded issue or an affected batch.")
+        message.warning(_review_count(issues, steps))
         jump.button("Inspect first issue", key=key + "-first-issue", width="stretch",
                     on_click=st.session_state.update, kwargs={key: issues[0]["id"], key + "-search": "",
                                                             key + "-status": []})
@@ -686,6 +689,8 @@ def render_monitor(row, graph, component, diagnostics, user_id, submit_api=None,
                 st.badge("Updating every 5 seconds", color="blue")
             st.space("stretch")
             issues = [c for c in monitor["cards"] if c["tone"] == "issue"]
+            if issues and current in {"completed", "succeeded"}:
+                st.caption(_review_count(issues, monitor["cards"]))
             jump = issues and st.button("Inspect first issue", key=key + "-first")
         event = component(monitor=monitor, key=key + "-canvas", default=None) or {}
         st.caption("Select a step to see its inputs, outputs, workers and batches.")

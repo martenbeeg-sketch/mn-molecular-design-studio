@@ -2723,7 +2723,7 @@ def _merge_pipeline_runs(rows, local_node_id):
             existing = dict(row)
             merged.append(existing)
         else:
-            for field in ("node_name", "pipeline_graph_id"):
+            for field in ("node_name", "pipeline_graph_id", "pipeline_with_issues"):
                 if not existing.get(field) and row.get(field):
                     existing[field] = row[field]
         if execution:
@@ -2814,7 +2814,14 @@ def _render_pipeline_runs(prefix, project_id, search_jobs, search_cluster_runs, 
             snapshot = _pipeline_run_graph(row)
             _navigate_to_job_details(reference, final_results=(snapshot or graph or {}).get("template_id") == "unidock_active_learning")
 
+    from .pipeline_outcome import WITH_ISSUES, completed_with_issues
+    from .runtime import runs_root
+    local_root = runs_root()
+
     def status(row):
+        if completed_with_issues(row, local_root=local_root if row.get("run_dir") else None):
+            st.badge(WITH_ISSUES, color="orange")
+            return
         value = row.get("status") or "submitted"
         color = {"completed": "green", "succeeded": "green", "failed": "red", "partial": "orange",
                  "running": "blue", "paused": "orange"}.get(value, "gray")

@@ -3,11 +3,11 @@ from collections import Counter
 import math
 
 from mn_molecular_design_studio.logical_runs import TERMINAL
+from mn_molecular_design_studio.pipeline_outcome import ISSUES
 from mn_molecular_design_studio.pipeline_display import recorded_predictions, step_labels
 from mn_molecular_design_studio.pipeline_run_results import project_steps
 
 DONE = {"completed", "succeeded", "cached"}
-ISSUES = {"failed", "blocked", "cancelled", "canceled", "interrupted", "partial", "lost", "aborted", "error"}
 ACTIVE = {"running", "preparing", "collecting", "starting", "submitting", "retrying", "reconciling"}
 QUIET = {"skipped", "not_reached", "disabled", "stopped"}
 

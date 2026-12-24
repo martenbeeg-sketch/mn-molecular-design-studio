@@ -347,6 +347,9 @@ class Agent:
                 progress_mtime = job_progress.bindcraft2_progress_mtime_ns(run)
                 execution_stamp = graph_execution_stamp(run) if is_visual_pipeline(row) else (0, 0)
                 signature = (*artifact_signature, progress_mtime, *execution_stamp)
+                if is_visual_pipeline(row):
+                    # Publish the compact outcome once for pre-existing pipelines too.
+                    signature += (1,)
                 reference = row["task_group"] + "/" + row["run_id"]
                 self._known_references.add(reference)
                 if self._published.get(reference) == signature:
@@ -382,6 +385,9 @@ class Agent:
                 if compact_candidates is not None:
                     item["candidate_summary"] = compact_candidates
                 if execution_stamp != (0, 0):
+                    from mn_molecular_design_studio.pipeline_outcome import completed_with_issues
+                    item["pipeline_with_issues"] = completed_with_issues(
+                        row, result=result_data, local_root=run.parent.parent)
                     item["pipeline_batch_jobs"] = graph_batch_jobs(run, *execution_stamp)
                     pipeline_id = read_json_raw(run / "graph_snapshot.json").get("id")
                     if pipeline_id:
