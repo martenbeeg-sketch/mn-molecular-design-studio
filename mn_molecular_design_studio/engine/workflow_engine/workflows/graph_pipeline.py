@@ -71,6 +71,20 @@ def _prepare_handoff(active, parent, node_id, key, source):
     return adapted
 
 
+def _checkpoint_digest(state):
+    """Compare progress without serializing every pose path from completed inputs."""
+    progress = {**state, "nodes": {}}
+    progress.pop("updated_at", None)
+    for node_id, step in state["nodes"].items():
+        output = step.get("output") or {}
+        # complete() freezes this file inventory and fingerprints the output.
+        # Keep all mutable batch, transfer and recovery receipts in the comparison.
+        if output.get("fingerprint") and output.get("content_manifest"):
+            step = {**step, "output": {k: v for k, v in output.items() if k != "content_manifest"}}
+        progress["nodes"][node_id] = step
+    return hashlib.sha256(json.dumps(progress, separators=(",", ":")).encode()).digest()
+
+
 def _absolute_candidates(source: dict) -> list[dict]:
     from mn_molecular_design_studio.engine.workflow_engine.core.candidates import read_candidates
     from mn_molecular_design_studio.cofolding_results import enrich_candidate, uses_refold_evidence
@@ -1646,12 +1660,21 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
     active_handoffs = {}
     old_handler = signal.getsignal(signal.SIGTERM)
     signal.signal(signal.SIGTERM, lambda *_: cancelled.__setitem__(0, True))
+    checkpoint = parent / "graph_execution.json"
+    saved_progress = None
+
     def persist():
+        nonlocal saved_progress
         if shared_ledger:
             state["shared_campaign"] = shared_ledger.summary()
         if run_groups:
             state["target_groups"] = grouped_dataset_inputs.group_results(run_groups, node_states, result_node_ids)
-        state["updated_at"] = utc_now(); write_json(parent / "graph_execution.json", state)
+        digest = _checkpoint_digest(state)
+        if digest == saved_progress and checkpoint.is_file():
+            return
+        state["updated_at"] = utc_now()
+        write_json(checkpoint, state)
+        saved_progress = digest
     result_node_ids = {node_id for node_id, node in nodes.items() if node["data"]["kind"] == "results"}
     group_by_node = {node_id: group for group in run_groups for node_id in group["nodes"]}
     interface_overrides = {node_id: values for node_id, node in nodes.items()
