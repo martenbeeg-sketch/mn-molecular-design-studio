@@ -138,7 +138,7 @@ _SPECS = (
     _spec("ligand.docking.unidock_pro", "ligand_tools", "run_ligand_unidock_pro", "ligand-docking", "unidock_pro", "ligand_docking", "GPU-accelerated structure-based, ligand-based, or hybrid docking with Uni-Dock Pro."),
     _spec("ligand.docking.unidock_pro_assessment", "docking_assessment", "run_unidock_pro_assessment",
           "ligand-docking", "unidock_pro_assessment", "ligand_docking",
-          "Run Hybrid docking and matched pose assessment on the same batch workstation."),
+          "Run Classic or Hybrid docking and matched pose assessment on the same batch workstation."),
     _spec("ligand.docking.redock_assess", "pose_redocking", "run_pose_redocking",
           "ligand-docking", "pose_redocking", "ligand_docking",
           "Dock or cofold each compound, then run FastRelax, native interactions and Pharmit on the same worker."),

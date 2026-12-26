@@ -35,6 +35,8 @@ def validate_request(parameters, *, require_files):
     from .ligand_tools import validate_target_pdb, validate_ligand_sdf
 
     engine = parameters["engine"]
+    if parameters.get("docking_mode", "hybrid") not in {"hybrid", "classic"}:
+        raise ValueError("Choose Classic or Hybrid docking.")
     if engine not in ENGINE_WORKFLOWS:
         raise ValueError("Select one supported docking or cofolding engine.")
     if engine == "alphafold3" and not parameters.get("accept_alphafold3_terms"):
@@ -113,6 +115,7 @@ def run_pose_redocking(
     cpu_cores: int = 4, gpu_device: str = "auto", accept_alphafold3_terms: bool = False,
     job_name: str = "Redock and assess poses", contact_residue: str = "",
     contact_atom: str = "", export_pose_geometry: bool = False,
+    docking_mode: Literal["hybrid", "classic"] = "hybrid",
 ) -> Path:
     """Dock or cofold, minimize, and assess poses against a registered reference."""
     from .ligand_tools import run_ligand_rosetta_ligand, run_ligand_unidock_pro
@@ -133,10 +136,13 @@ def run_pose_redocking(
         gpu_device = "none"
     compounds = load_compound_set(compound_set_file)["compounds"]
     numbering = read_json(target_numbering_file)
+    protocol = {"engine": engine}
+    if engine == "unidock_pro":
+        protocol["mode"] = docking_mode
     job = create_job("ligand-docking", "ligand_docking", TOOL,
                      {"target_pdb": str(target_pdb), "compound_set_file": str(compound_set_file),
                       "reference_ligand_sdf": str(reference_ligand_sdf), "pharmacophore_query": str(pharmacophore_query)},
-                     {"engine": engine, "job_name": job_name, "cpu_cores": cpu_cores, "gpu_device": gpu_device,
+                     {**protocol, "job_name": job_name, "cpu_cores": cpu_cores, "gpu_device": gpu_device,
                       "relax_repeats": relax_repeats, "pocket_radius": pocket_radius, "seed": seed})
     run = job.run_dir
     poses = run / "artifacts" / "prediction"
@@ -162,7 +168,7 @@ def run_pose_redocking(
                       "reference_ligand_sdf": reference_ligand_sdf, "center_x": center_x, "center_y": center_y,
                       "center_z": center_z, "cpu_cores": cpu_cores, "job_name": job_name}
             if engine == "unidock_pro":
-                run_ligand_unidock_pro(**common, mode="hybrid", num_modes=1, seed=seed, gpu_device=gpu_device,
+                run_ligand_unidock_pro(**common, mode=docking_mode, num_modes=1, seed=seed, gpu_device=gpu_device,
                                       size_x=size_x, size_y=size_y, size_z=size_z, align_longest_axis_to_x=False)
             else:
                 run_ligand_rosetta_ligand(**common, protocol="vsx", seed_start=1001)
@@ -205,7 +211,7 @@ def run_pose_redocking(
             continue
         row["candidate_id"] = compound
         raw.update(compound_id=compound, shortlist_pose_id=compound, target_residue_numbering=mapping,
-                   shortlist_docking_protocol={"engine": engine}, pose_shortlist_contact_rules=rules)
+                   shortlist_docking_protocol=protocol, pose_shortlist_contact_rules=rules)
         ready.append(row)
 
     assessed = {}
@@ -237,6 +243,8 @@ def run_pose_redocking(
                         if geometry:
                             raw["pose_reference_sha256"] = receptor_digest
                             raw["pose_geometry"] = geometry
+                            raw["pose_file_digests"] = {"complex": file_digest(directory / relative),
+                                                        "ligand": file_digest(minimized_ligand)}
             assessed[raw["compound_id"]] = row
 
     output = []
@@ -246,6 +254,7 @@ def run_pose_redocking(
             "raw_metadata": {"compound_id": key, "compound_name": compound["compound_name"], "ligand_smiles": compound["smiles"]},
             "metrics": {"shortlist_status": "unresolved", "pose_error": failures.get(key) or "No usable pose was produced."}}
         row["source_tool"] = TOOL
+        row["raw_metadata"]["ligand_smiles"] = compound["smiles"]
         row["metrics"].update(prediction_metrics.get(key, {}), pose_engine=engine)
         output.append(row)
     write_candidates(run, TOOL, output)

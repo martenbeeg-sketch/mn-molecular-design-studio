@@ -74,7 +74,7 @@ def test_compares_in_fixed_receptor_frame_with_missing_counter_evidence(tmp_path
     def row(engine, geometry, receptor):
         return {"candidate_id":engine, "metrics":{"pose_engine":engine, "target_side_chain_hydrogen_bond":True,
                 "posebusters_passed_all":True}, "raw_metadata":{"compound_id":"X","pose_geometry":geometry,
-                "pose_reference_sha256":receptor}}
+                "pose_reference_sha256":receptor, "ligand_smiles":"CCO"}}
 
     settings = {"rmsd_cutoff":2.0,"minimum_agreeing_engines":2}
     one, two = row("one", evidence, "alpha"), row("two", evidence, "alpha")

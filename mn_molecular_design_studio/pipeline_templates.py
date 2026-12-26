@@ -27,9 +27,10 @@ class Template:
         categories = {graphs.NODE_CATALOG[node["data"]["kind"]]["category"] for node in self.graph["nodes"]}
         topics = set()
         kinds = {node["data"]["kind"] for node in self.graph["nodes"]}
-        if "md_source" in kinds or categories & {"Molecular dynamics", "Conformational sampling"}:
+        if "md_source" in kinds or "tile_complex_prepare" in kinds or categories & {"Molecular dynamics", "Conformational sampling"}:
             topics.add("MD")
-        if kinds & {"docked_pose_source", "compound_set_input", "posebusters", "plip", "native_ligand_interactions"} or categories & {
+        if kinds & {"docked_pose_source", "compound_set_input", "posebusters", "plip", "native_ligand_interactions",
+                    "tile_complex_prepare", "tile_md_openmm", "tile_md_gromacs"} or categories & {
             "Docking", "Ligand generation", "Active learning", "Ligand library",
         }:
             topics.add("Small molecules")

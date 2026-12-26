@@ -20,6 +20,117 @@ _FEATURED = (
 )
 
 
+# Highlight complete, wired drafts. The step picker below is also available
+# for users who already have outputs from earlier stages.
+SCREENING_WORKFLOWS = {
+    "hybrid_library_screen": ("Library preparation and screening", "Compound files → fingerprints → centroids → Hybrid screen"),
+    "hit_selection": ("Hit selection and interaction analysis", "Docking scores → pose assessment → contact and geometry filters"),
+    "target_panel": ("Multi-target and multi-engine comparison", "One compound set → parallel engines → comparison by compound"),
+    "rank_screening_hits": ("Compound selection for MD", "Saved measurements → rank and limit → shortlist for review"),
+    "library_to_md": ("Complete library-to-MD workflow", "Library → screening → comparison → one selected complex → OpenMM → trajectory analysis"),
+}
+
+# Keep every stage tied to the same permission-filtered template records.
+SCREENING_STAGES = (
+    ("Prepare the library", ("prepare_compounds",)),
+    ("Reduce the library", ("reduce_compounds",)),
+    ("Screen compounds", ("unidock_active_learning", "hybrid_library_screen", "dock_compounds")),
+    ("Select hits by score", ("select_docking_hits", "hit_selection", "diverse_poses")),
+    ("Assess docking poses", ("assess_selected_poses", "check_saved_poses")),
+    ("Filter interactions", ("filter_pose_measurements", "reference_hits")),
+    ("Screen additional targets", ("screen_additional_target", "screen_shortlist", "hybrid_counter_screen")),
+    ("Redock selected compounds", ("four_engine_redocking", "redock_shortlist", "compare_docking", "compare_docking_cofolding")),
+    ("Compare target and engine results", ("target_panel", "saved_target_panel", "paired_pose_shortlist",
+                                           "saved_screen_to_shortlist", "reference_screen_to_shortlist")),
+    ("Choose a shortlist", ("rank_screening_hits", "docked_pose_shortlist")),
+    ("Prepare complexes for MD", ("prepare_md_complex",)),
+    ("Run simulations", ("md_simulation", "gromacs_simulation")),
+    ("Evaluate trajectories", ("md_analysis", "opengbsa_analysis", "md_segment_review")),
+)
+
+
+def _stage_cards(entries, cards, base):
+    eligible = {entry.key: entry for entry in entries}
+    primary = [eligible[k] for k in SCREENING_WORKFLOWS if k in eligible and eligible[k].origin == "Studio"]
+    stages = {f"{i} · {title}": [eligible[k] for k in keys if k in eligible]
+              for i, (title, keys) in enumerate(SCREENING_STAGES, 1) if any(k in eligible for k in keys)}
+    if not stages and not primary:
+        return cards
+    left, right = st.columns([1, 1.4], vertical_alignment="bottom")
+    choices = (["Main workflows"] if primary else []) + ["All workflows", *stages]
+    choice = left.selectbox("Start at a stage", choices, key=base + "-stage")
+    right.caption("Open a connected canvas to edit its nodes. Choose a stage to resume earlier work.")
+    if choice == "Main workflows":
+        return primary
+    return stages.get(choice, cards)
+
+
+def _workflow_cards(cards, base):
+    for i, item in enumerate(cards):
+        if i % 2 == 0:
+            row = st.columns(1 if i == len(cards) - 1 else 2)
+        name, summary = SCREENING_WORKFLOWS[item.key]
+        with row[i % 2], st.container(border=True, gap="xsmall"):
+            st.markdown(f"**{name}**")
+            st.caption(summary)
+            show_diagram(item.graph)
+            if item.key == "library_to_md":
+                st.caption("Includes one simulation if a reference pose passes. Check the ranking and MD settings before Run.")
+            with st.container(horizontal=True, vertical_alignment="center"):
+                if st.button("Open canvas", icon=":material/account_tree:", key=base + "-use-" + item.key):
+                    return "canvas", item
+                st.caption(f"{len(item.graph['nodes'])} nodes · {len(item.graph['edges'])} connections")
+
+
+def _configure_panel(cards, base, preset):
+    from . import screening_panel as panel, screening_recipes as recipes, screening_stages as stages
+    from .pipeline_templates import Template, available
+
+    offered = {item.key for item in cards if item.origin == "Studio"}
+    starts = [start for start in recipes.PANEL_STARTS
+              if ("saved_target_panel" if start == stages.EVIDENCE else "target_panel") in offered
+              and (preset is None or available(recipes.target_panel(start=start), preset))]
+    if not starts:
+        return
+    at_comparison = str(st.session_state.get(base + "-stage", "")).startswith("9 ·")
+    with st.expander("Configure target comparison", expanded=at_comparison):
+        source, count = st.columns([2, 1])
+        start = source.selectbox("Start from", starts, key=base + "-panel-source")
+        number = count.number_input("Targets", min_value=2, max_value=10, value=3, key=base + "-panel-count")
+        saved = start == stages.EVIDENCE
+        st.caption({
+            recipes.COMPOUNDS: "One compound set feeds every target. Choose each receptor and reference ligand on the canvas.",
+            stages.SHORTLIST: "Reuse only the passing compounds saved by an earlier pipeline. No new filtering.",
+            stages.EVIDENCE: "Choose one saved pose collection per target on the canvas. No new docking or cofolding jobs.",
+            stages.MEASUREMENTS: "Filter saved measurements, then run the chosen engines on the selected compounds.",
+            stages.SCORES: "Set a score cutoff, assess the hits and filter them before comparing targets.",
+            recipes.LIBRARY: "Prepare and screen the library with Uni-Dock Pro Hybrid, then assess and filter the hits.",
+        }[start])
+        targets = []
+        for i in range(1, number + 1):
+            key = f"{base}-panel-{i}"
+            columns = st.columns([1, 1.4] if saved else [1, 1.55, 1.3])
+            name = columns[0].text_input("Reference target" if i == 1 else f"Target {i}",
+                                         f"Target {i}", max_chars=40, key=key + "-name").strip()
+            engines = [] if saved else columns[1].multiselect(
+                f"Engines · {i}", list(recipes.ENGINES), default=list(recipes.ENGINES)[:2],
+                format_func=recipes.ENGINES.get, key=key + "-engines")
+            criterion = columns[-1].selectbox(f"Criterion · {i}", panel.CRITERIA, key=key + "-criterion")
+            targets.append((name, engines, criterion))
+        st.caption("Report poses needs a usable pose. Agreement compares engines within one target. "
+                   "Missing evidence goes to review. The first target supplies the representative structure.")
+        if any(c in panel.CONTACTS for _, _, c in targets):
+            st.caption("Use the same site across engines for each target. Require accepts one observed contact. "
+                       "Avoid needs a measured absence from every engine.")
+        try:
+            graph = recipes.target_panel(targets, start=start)
+        except ValueError as exc:
+            st.warning(str(exc))
+            return
+        if available(graph, preset) and st.button("Open comparison canvas", type="primary", key=base + "-panel-use"):
+            return Template("saved_target_panel" if saved else "target_panel", graph["name"], "", graph, "Studio")
+
+
 def diagram(graph):
     """Lay out the real wires by dependency depth, independent of canvas pan and zoom."""
     nodes = {n["id"]: n["data"] for n in graph["nodes"]}
@@ -65,7 +176,8 @@ def diagram(graph):
         if simple or branched:
             label = "Results" if output else {
                 "target": "Target", "tile_complex_prepare": "Preparation",
-                "docked_pose_source": "Docked poses", "docked_pose_assess": "Assessment",
+                "docked_pose_source": (data.get("params") or {}).get("pose_input", "Docked poses"),
+                "docked_pose_assess": "Assessment",
                 "docked_pose_rank": "MD shortlist",
                 "compound_set_input": "Compounds", "structure_set_input": "Structures",
                 "sequence_set_input": "Partners" if label == "Partner sequences" else "Sequences",
@@ -159,6 +271,16 @@ def gallery(prefix, owner_id, project_id, preset, *, user=None, can_edit_templat
     if errors:
         st.warning(f"Could not open {len(errors)} saved {'template' if len(errors) == 1 else 'templates'}. "
                    "Check the saved steps and connections.")
+    if topic == "Small molecules" and not query:
+        cards = _stage_cards(entries, cards, base)
+        if cards and st.session_state.get(base + "-stage") == "Main workflows":
+            if choice := _workflow_cards(cards, base):
+                return choice
+            if comparison := _configure_panel(entries, base, preset):
+                return "canvas", comparison
+            return
+        if comparison := _configure_panel(cards, base, preset):
+            return "canvas", comparison
     if not cards:
         if entries:
             st.info("No templates match. Try another tool name or clear the filters.")
@@ -193,8 +315,9 @@ def gallery(prefix, owner_id, project_id, preset, *, user=None, can_edit_templat
             st.caption("Inputs · " + sources)
             with st.container(horizontal=True, vertical_alignment="center"):
                 use_key = prefix + "-use-saved-template-" + key if scoped else base + "-use-" + key
-                if st.button("Use template", key=use_key, icon=":material/arrow_forward:"):
-                    return "use", item
+                direct = topic == "Small molecules" or key in SCREENING_WORKFLOWS
+                if st.button("Open canvas" if direct else "Use template", key=use_key, icon=":material/arrow_forward:"):
+                    return ("canvas" if direct else "use"), item
                 if scoped or (item.origin == "Lab" and key not in graphs.SHARED_TEMPLATE_STARTERS and not item.group):
                     if st.button("Copy or share…", key=base + "-copy-" + key, icon=":material/content_copy:",
                                  type="tertiary", help="Save a separate copy and choose who can use it"):

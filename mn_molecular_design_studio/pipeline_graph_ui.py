@@ -295,7 +295,7 @@ def _centroid_preparation_label(item):
             f"{threshold_label}{date_label}")
 
 
-def _render_active_library(params, key, *, library_catalog_available=True):
+def _render_active_library(params, key, *, library_catalog_available=True, for_centroids=False):
     if not library_catalog_available:
         st.info("The live library catalog is unavailable in this development preview. Open the pipeline in Studio to choose prepared fingerprints.")
         return None
@@ -319,7 +319,8 @@ def _render_active_library(params, key, *, library_catalog_available=True):
         current_feature = feature_paths[-1]
     feature_path = st.selectbox("Fingerprint dataset", feature_paths, index=feature_paths.index(current_feature),
         format_func=lambda value: feature_labels[value], key=key + "-features")
-    st.caption("Prediction and random exploration use this compound library. The centroid input is selected independently in its own node.")
+    if not for_centroids:
+        st.caption("Prediction and random exploration use this compound library. The centroid input is selected independently in its own node.")
     return {"library_id": selected_id, "feature_manifest": feature_path}
 
 
@@ -727,6 +728,10 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
         snapshot = None
         def render_input():
             nonlocal snapshot
+            if working["data"]["kind"] == "tile_library_centroids":
+                chosen = _render_active_library(working["data"]["params"]["workflow_parameters"], key,
+                                                library_catalog_available=library_catalog_available, for_centroids=True)
+                return {working["id"]: chosen} if chosen else {}
             if working["data"]["kind"] in {"compound_set_input", "cofold_input", "tile_prepare_library"}:
                 contexts, snapshot = _compound_set_choice(working, database_user, project_id, key)
                 return contexts
@@ -752,10 +757,24 @@ def _show_node_editor(prefix, *, owner_id, project_id, submit_api, search_jobs, 
                 working, owner_id, project_id, search_jobs, key, graph,
                 library_catalog_available=library_catalog_available,
             )
+        observations = observed_candidates(inputs) if working["data"]["kind"] == "filter" else ()
+        if working["data"]["kind"] == "filter" and database_user:
+            from . import screening_stages
+
+            parents = {edge["source"] for edge in graph["edges"] if edge["target"] == working["id"]}
+            for entry in graph["nodes"]:
+                params = entry["data"]["params"]
+                if (entry["id"] in parents and entry["data"]["kind"] == "docked_pose_source"
+                        and params.get("pose_input") == screening_stages.MEASUREMENTS and params.get("source_step")):
+                    try:
+                        observations = screening_stages.measurement_sample(params, database_user, project_id)
+                    except (ValueError, KeyError, OSError):
+                        st.warning("Choose an available saved step to see its measurements.")
+                        observations = ()
         values, label, action, replacement_kind, node_updates = render_node_form(
             working, graph, key=key, render_input=render_input, owner_id=owner_id,
             project_id=project_id, include_node_updates=True,
-            observed_candidates=observed_candidates(inputs) if working["data"]["kind"] == "filter" else (),
+            observed_candidates=observations,
             tool_preset=preset, preview_inputs=inputs, search_cluster_runs=search_cluster_runs, step_facts=step_facts,
         )
         if action == "replace":
@@ -1840,11 +1859,11 @@ def start_new_pipeline(prefix):
     st.session_state[prefix + "-guided-open"] = graph["id"]
 
 
-def _start_template_setup(project_id, graph, *, key=None, restore=False):
+def _start_template_setup(project_id, graph, *, key=None, restore=False, direct=False):
     # Use the same handoff as Datasets and My Results. A draft with unsaved
     # edits must be dealt with before replacing its canvas.
     st.session_state["pipeline-pending-draft"] = {
-        "project_id": project_id, "graph": template_draft(graph), "template_setup": True,
+        "project_id": project_id, "graph": template_draft(graph), "template_setup": not direct,
         "template_key": key, "restore": restore,
     }
 
@@ -1977,7 +1996,7 @@ def _render_pipeline_library(prefix, owner_id, project_id, definitions, archived
                         if action == "preview":
                             _open_template_view(item.key, prefix, project_id, preset=preset)
                         else:
-                            _start_template_setup(project_id, item.graph, key=item.key)
+                            _start_template_setup(project_id, item.graph, key=item.key, direct=action == "canvas")
                         st.rerun()
                     except (ValueError, RuntimeError, OSError, LookupError) as exc:
                         st.error(str(exc))
@@ -2400,6 +2419,8 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
             st.session_state[prefix + "-view"] = "template-setup"
             st.session_state[prefix + "-restore-viewport"] = pending["restore"]
             st.session_state[prefix + "-setup-template"] = pending.get("template_key")
+        elif pending.get("template_key"):
+            st.session_state[prefix + "-last-template"] = pending["template_key"]
         if pending.get("run_setup"):
             st.session_state[prefix + "-view"] = "run-setup"
             st.session_state[reuse_key] = pending["reuse"]
@@ -2650,7 +2671,9 @@ def render_pipeline_builder(*, owner_id, project_selector, submit_api, search_jo
                                 opened_template["return_project"] or ""
                             )
                             if action_type == "use_template":
+                                from .pipeline_templates_ui import SCREENING_WORKFLOWS
                                 _start_template_setup(opened_template["return_project"], graph, key=opened_template["id"],
+                                                      direct=opened_template["id"] in SCREENING_WORKFLOWS,
                                                       restore=can_edit_templates or st.session_state.get(prefix + "-restore-viewport", False))
                             else:
                                 st.session_state[destination + "-view"] = "library"

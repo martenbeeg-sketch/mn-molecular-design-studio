@@ -988,12 +988,17 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
     parents = {item["id"]: item["data"] for item in graph["nodes"]}
     sources = {}
     prepared_source = None
+    pose_input = False
     for edge in graph["edges"]:
         if edge["target"] == node["id"] and edge["source"] in parents:
             parent = parents[edge["source"]]
             for name in connected_parameter_names(tile, edge.get("targetHandle", "in")):
                 sources[name] = parent["label"]
                 if name == "complex_pdb" and parent.get("kind") == "tile_complex_prepare":
+                    from .screening_md import pose_preparation
+                    pose_input = tile.output == "md_trajectory" and pose_preparation(graph, edge["source"])
+                    if pose_input:
+                        sources.update(ligand_sdf=parent["label"], ligand_key=parent["label"])
                     prepared_source = parent.get("params", {}).get("workflow_parameters", {}).get("source_pdb") or ""
     amber_source = sources.get("prepared_amber_system_file") if tile.workflow in OPENMM_MD_WORKFLOWS else None
     if amber_source:
@@ -1018,6 +1023,7 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         for field in descriptors:
             if field["name"] == "cpu_cores" and not field["required"]:
                 field["default"] = default_cpu_workers(tile.workflow)
+    values = dict(settings)
     preparing_library = tile.workflow == "library.prepare"
     creating_centroids = tile.workflow == "library.centroids"
     if preparing_library:
@@ -1035,6 +1041,11 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         from mn_molecular_design_studio.library_centroids_ui import CLUSTERING_DEFAULTS, render_clustering_options
 
         descriptors = [parameter for parameter in descriptors if parameter["name"] not in CLUSTERING_DEFAULTS]
+        if "feature_manifest" not in sources and render_input:
+            selected = render_input().get(node["id"])
+            if selected:
+                values.update(selected)
+                descriptors = [p for p in descriptors if p["name"] not in {"library_id", "feature_manifest"}]
     mode_fields = ligand_mode_fields(tile, design_mode)
     for parameter in descriptors:
         if parameter["name"] in mode_fields:
@@ -1045,7 +1056,6 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             if parameter["name"] in {"native_run_dirs", "target_pdb"}:
                 parameter["required"] = True
 
-    values = dict(settings)
     ready = True
     connected_target = _target_connection(graph, node["id"], handle="target")
     if tile.workflow.startswith("detection."):
@@ -1070,6 +1080,32 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         _render_docking_box(values, defaults, target_path, key=key, rosetta=tile.workflow.endswith(".rosetta_ligand"))
         descriptors = [parameter for parameter in descriptors
                        if parameter["name"] not in docking_settings_ui.BOX_FIELDS | {"target_pdb"}]
+        if tile.workflow in {"ligand.docking.unidock_pro_assessment", "ligand.docking.redock_assess"}:
+            from .connected_ligand_screen import required_contact_inputs
+
+            if tile.workflow.endswith("redock_assess"):
+                engine = next(p for p in descriptors if p["name"] == "engine")
+                values["engine"] = _render_workflow_parameter(engine, values.get("engine", "unidock_pro"), key)
+                descriptors = [p for p in descriptors if p["name"] != "engine"]
+            if values.get("engine", "unidock_pro") == "unidock_pro":
+                values["docking_mode"] = st.radio(
+                    "Uni-Dock Pro scoring", ["hybrid", "classic"], horizontal=True, format_func=str.title,
+                    index=int(values.get("docking_mode") == "classic"), key=key + "-docking_mode",
+                    help="Classic uses the receptor for scoring. Hybrid also uses the reference ligand. "
+                         "The reference stays connected for alignment or assessment in either mode.")
+            else:
+                values.pop("docking_mode", None)
+            descriptors = [p for p in descriptors if p["name"] != "docking_mode"]
+            if node["id"] in required_contact_inputs(graph):
+                st.caption("The H-bond filter needs a contact residue in author numbering (chain:number:name). "
+                           "Use the same site and numbering file for all engines on this receptor.")
+                for field in descriptors:
+                    if field["name"] in {"contact_residue", "target_numbering_file"}:
+                        field["required"] = True
+            if values.get("engine") == "alphafold3":
+                for field in descriptors:
+                    if field["name"] == "accept_alphafold3_terms":
+                        field["required"] = True
     elif tile.workflow == "ligand.affinity.nesso" or tile.design_modes:
         if "target_pdb" not in sources:
             ready = _select_tile_target(values, label="Target protein structure", owner_id=owner_id,
@@ -1109,6 +1145,9 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         with st.container(border=True):
             st.markdown("**Source structure**")
             if "source_pdb" in sources:
+                from .screening_md import pose_preparation
+                if pose_preparation(graph, node["id"]):
+                    st.caption("The filter supplies one passing reference pose. Its bound ligand continues with the complex.")
                 if connected_target is not None:
                     source = readable_input_path(connected_target.get("target_pdb"), ("pdb", "ent"))
                 else:
@@ -1135,7 +1174,11 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
             MOLECULAR_INPUT_FIELDS, render_amber_parameters, render_inputs,
         )
 
-        if not amber_source:
+        if pose_input:
+            st.info("The selected pose supplies the prepared complex, matching ligand SDF and bound residue at run time.")
+            for name in ("complex_pdb", "ligand_sdf", "ligand_key"):
+                values.pop(name, None)
+        elif not amber_source:
             prepared_output = next((item.output for item in preview_inputs
                                     if item.artifact_type == "prepared_complex" and item.output), {})
             prepared = readable_input_path((prepared_output.get("tile_artifact") or {}).get("path"), ("pdb", "ent"))
@@ -2021,6 +2064,14 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     ready = False
             field = next(field for field in spec["fields"] if field["name"] == "shortlist_limit")
             values["shortlist_limit"] = _render_field(field, values, key)
+        elif kind == "interaction_reference":
+            from .interaction_profile_ui import render
+
+            ready = render(values, owner_id, project_id, key) and ready
+        elif kind == "interaction_similarity":
+            from .interaction_profile_ui import explain
+
+            explain()
         elif kind == "docked_pose_source":
             from mn_molecular_design_studio.docked_pose_shortlist_ui import render
 
@@ -2032,7 +2083,9 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             screen_connected = any(link["target"] == node["id"] and link.get("targetHandle") == "screen"
                                    for link in graph["edges"])
             values = render(values, owner_id=owner_id, project_id=project_id, key=key,
-                            pharmacophore_query=query, worker_local=worker_local, screen_connected=screen_connected)
+                            pharmacophore_query=query, worker_local=worker_local, screen_connected=screen_connected,
+                            screen_mode=next((n["data"]["params"].get("docking_mode", "") for n in graph["nodes"]
+                                              if n["data"]["kind"] == "active_docking"), ""))
         elif kind in {"pharmit_pose_match", "docked_pose_assess"}:
             from mn_molecular_design_studio.engine.workflow_engine.workflows.pharmit_pose import load_reference, stage_reference
 
@@ -2712,7 +2765,8 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             primary = [f for f in native_fields if f.get("section") == "basic"
                        or spec["category"] == "Analysis"]
             optional = [f for f in native_fields if f not in primary
-                        and f["name"] not in {"attach_surface_predictions", "publish_benchmark_refolds", "publish_screening"}]
+                        and f["name"] not in {"attach_surface_predictions", "publish_benchmark_refolds",
+                                              "publish_screening", "selected_filter_rows_only"}]
             _, upstream = _connected_inputs(graph, node["id"])
             connected_target = next((n["data"]["params"] for n in upstream if n["data"]["kind"] == "target"), {})
             if kind == "prediction_boltzgen_fold" and upstream:
@@ -2839,8 +2893,34 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 with st.container(border=True):
                     columns = st.columns(2)
                     for index, field in enumerate(primary):
+                        if kind == "tanimoto_diversity" and field["name"] == "ranking_metric":
+                            from .pipeline_graph import filter_metric_options
+
+                            choices = {"": "Keep input order"}
+                            choices.update({m["field"]: m["label"] for m in filter_metric_options(graph, node["id"])
+                                            if not m["field"].startswith("evidence/")})
+                            current = values["ranking_metric"]
+                            choices.setdefault(current, current)
+                            values["ranking_metric"] = columns[index % 2].selectbox(
+                                "Rank before clustering", list(choices), index=list(choices).index(current),
+                                format_func=lambda value: choices.get(value, value), accept_new_options=True,
+                                key=key + "-ranking_metric") or ""
+                            continue
+                        if kind == "ligand_pose_consensus" and field["name"] == "reference_contact":
+                            from .screening_panel import PANEL
+
+                            if values["comparison_mode"] == PANEL:
+                                continue
                         with columns[index % 2]:
                             values[field["name"]] = _render_field(field, values, key)
+                    if kind == "ligand_pose_consensus":
+                        st.caption("Each vote needs a distinct engine, matching chemistry and a PoseBusters pass. "
+                                   "Every pair of votes must be within the RMSD limit in the same receptor frame. "
+                                   "A missing measurement cannot rule out a contact.")
+                    if kind == "tanimoto_diversity":
+                        maximum = values["members_per_cluster"] * values["cluster_limit"]
+                        st.caption(f"Up to {maximum:,} representatives across all batches. A lower similarity threshold "
+                                   "groups more compounds together. Other compounds remain available for review.")
             if kind == "rfdiffusion_beta_pairing":
                 with st.container(border=True):
                     values.update(render_backbone_sampling(values, key=key))
@@ -2950,6 +3030,11 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 from mn_molecular_design_studio.benchmark_refolds import BENCHMARK_INPUTS, BENCHMARK_SELECTION_INPUTS
 
                 parent_kinds = {parent["data"]["kind"] for parent in parents}
+                filters = {parent["id"] for parent in parents if parent["data"]["kind"] == "filter"}
+                if any(edge["source"] in filters and edge["target"] == node["id"] and edge.get("sourceHandle", "out") == "out"
+                       for edge in graph["edges"]):
+                    setting = next(field for field in spec["fields"] if field["name"] == "selected_filter_rows_only")
+                    values["selected_filter_rows_only"] = _render_field(setting, values, key)
                 if parent_kinds & {"tile_pose_redocking", "tile_hybrid_pose_assessment", "docked_pose_rank", "ligand_pose_consensus"}:
                     setting = next(field for field in spec["fields"] if field["name"] == "publish_screening")
                     values["publish_screening"] = _render_field(setting, values, key)

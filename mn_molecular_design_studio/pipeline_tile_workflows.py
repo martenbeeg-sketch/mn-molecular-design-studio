@@ -81,7 +81,7 @@ TILES = {
                                           "Design engine", "candidates", TARGET),
     "tile_design_boltzgen_tasks": TileWorkflow("BoltzGen · Ligand and redesign", "design.boltzgen",
                                               "Design pipeline", "candidates", TARGET),
-    "tile_hybrid_pose_assessment": TileWorkflow("Uni-Dock Pro Hybrid and pose assessment",
+    "tile_hybrid_pose_assessment": TileWorkflow("Uni-Dock Pro and pose assessment",
         "ligand.docking.unidock_pro_assessment", "Docking", "candidates", TARGET + COMPOUNDS + REFERENCE_LIGAND),
     "tile_pose_redocking": TileWorkflow("Dock or cofold and assess poses",
         "ligand.docking.redock_assess", "Docking", "candidates", TARGET + COMPOUNDS + REFERENCE_LIGAND),
@@ -183,7 +183,7 @@ def ligand_mode_fields(tile: TileWorkflow, mode: str) -> tuple[str, ...]:
 
 
 def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set[str], *, runnable: bool,
-                        design_mode: str = "", amber_preparation: dict | None = None) -> None:
+                        design_mode: str = "", amber_preparation: dict | None = None, pose_input=False) -> None:
     parameters = dict(parameters_for(tile.workflow))
     unknown = set(settings) - parameters.keys()
     if unknown:
@@ -196,9 +196,26 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
         supplied.update(connected_parameter_names(tile, port))
     if "target" in connected_ports:
         supplied.add("chain_id")
+    if pose_input:
+        supplied.update(("ligand_sdf", "ligand_key"))
     mode_fields = ligand_mode_fields(tile, design_mode)
     missing = [name for name, required in parameters.items() if (required or name in mode_fields) and name not in supplied]
     if runnable and missing:
+        if tile.workflow == "library.prepare":
+            raise ValueError("Choose compound files, name the library and select a new output folder.")
+        if tile.workflow == "library.centroids" and "features" in connected_ports and missing == ["output_directory"]:
+            raise ValueError("Choose an output folder for the centroids. Fingerprints come from the connected library.")
+        if tile.workflow == "ligand.docking.redock_assess" and set(missing) <= {
+            "target_numbering_file", "pharmacophore_query", "center_x", "center_y", "center_z",
+        }:
+            choices = []
+            if "target_numbering_file" in missing:
+                choices.append("the receptor numbering file")
+            if "pharmacophore_query" in missing:
+                choices.append("the Pharmit query")
+            if any(name.startswith("center_") for name in missing):
+                choices.append("the docking box center")
+            raise ValueError("Set " + ", ".join(choices) + ".")
         if tile.workflow == "ligand.complex.prepare":
             raise ValueError("Choose a source PDB from Datasets or connect a PDB to Complex Preparation.")
         if set(missing) <= {"center_x", "center_y", "center_z"}:
@@ -206,6 +223,12 @@ def validate_parameters(tile: TileWorkflow, settings: dict, connected_ports: set
         if missing == ["ligand_key"] and tile.workflow == "ligand.md.gromacs":
             raise ValueError("Choose the ligand in the prepared complex for GROMACS.")
         raise ValueError(f"{tile.label} needs {', '.join(missing)}.")
+    if runnable and tile.workflow in {"ligand.docking.redock_assess", "ligand.docking.unidock_pro_assessment"}:
+        from mn_molecular_design_studio.engine.workflow_engine.workflows.ligand_tools import validate_ligand_tool_request
+
+        # The actual SDF arrives from the connected input at execution.
+        preview = {**settings, "reference_ligand_sdf": "connected"} if "reference_ligand" in connected_ports else settings
+        validate_ligand_tool_request(tile.workflow, preview, require_files=False)
     if runnable and tile.workflow in {
         "ligand.complex.prepare", *OPENMM_MD_WORKFLOWS, "ligand.md.gromacs", "ligand.md.prepare_amber",
     }:
@@ -365,6 +388,12 @@ def workflow_request(tile: TileWorkflow, settings: dict, inputs: dict, name: str
                 continue
             key = ARTIFACT_INPUT_FIELDS[handle]
             parameters[key] = artifact["path"]
+            if handle == "complex" and artifact.get("md_pose") and tile.output == "md_trajectory":
+                from .screening_md import ligand_inputs
+
+                if "ligand" in inputs or inherit_amber:
+                    raise ValueError("A selected MD pose already supplies its bound ligand.")
+                parameters.update(ligand_inputs(artifact))
             if handle == "features" and artifact.get("library_id"):
                 parameters["library_id"] = artifact["library_id"]
     if "job_name" in accepted:

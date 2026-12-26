@@ -23,7 +23,7 @@ def block_action(kind):
     category = spec["category"]
     if kind == "active_decision" or category == "Campaign control":
         return "Decide", "control"
-    if kind in {"filter", "shared_filter", "candidate_rank", "active_binder_rule", "active_select"}:
+    if kind in {"filter", "tanimoto_diversity", "shared_filter", "candidate_rank", "active_binder_rule", "active_select"}:
         return "Select", "control"
     if not spec["outputs"]:
         return "Collect", "result"

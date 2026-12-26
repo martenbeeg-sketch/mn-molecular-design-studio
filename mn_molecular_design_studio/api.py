@@ -1089,9 +1089,14 @@ def _pipeline_payload(payload: dict, user: dict, *, runnable=False):
 
             _call(resolve_groups, MolecularDatabase(), user, node["data"]["params"]["grouped_inputs"])
         if node["data"]["kind"] == "docked_pose_source":
+            from mn_molecular_design_studio import screening_stages
             from mn_molecular_design_studio.docked_pose_shortlist import prepare_sources, source_info
 
             params = node["data"]["params"]
+            if params["pose_input"] != screening_stages.SCORES:
+                if runnable or params["source_job"]:
+                    _call(screening_stages.resolve_stage, params, user, project_id)
+                continue
             connected = any(e["target"] == node["id"] and e.get("targetHandle") == "screen"
                             for e in graph["edges"])
             if runnable and not connected:

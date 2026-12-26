@@ -159,6 +159,8 @@ def show_workstations(prefix, owner_id):
 
 def _input_action(data, default="Configure input"):
     kind = data["kind"]
+    if kind == "docked_pose_source" and data["params"].get("pose_input", "Docking scores") != "Docking scores":
+        return "Choose saved step"
     if kind == "target" and data["params"].get("target_input") == "idr":
         return "Choose sequence"
     return {
@@ -166,7 +168,9 @@ def _input_action(data, default="Configure input"):
         "sequence_set_input": "Choose sequences", "compound_set_input": "Choose compounds",
         "md_source": "Choose MD results", "run_source": "Choose results",
         "molecule_source": "Choose proteins", "ligand_sdf_input": "Choose ligand",
-        "docked_pose_source": "Choose results", "active_target": "Choose receptor",
+        "docked_pose_source": "Set pose filters", "active_target": "Choose receptor",
+        "interaction_reference": "Choose reference",
+        "tile_prepare_library": "Choose library files", "tile_library_centroids": "Set up centroids",
     }.get(kind, default)
 
 
@@ -247,7 +251,7 @@ def show_readiness(check, *, graph, prefix, open_editor):
             st.warning(str(warning))
 
 
-def _setup_inputs(prefix, graph, review, rows, open_editor):
+def _setup_inputs(prefix, graph, review, rows, open_editor, owner_id, project_id):
     """Offer the actual source editors, including inputs embedded in the first tool."""
     from .pipeline_graph import accepts_trajectory_batch, consumer_kinds
 
@@ -264,8 +268,14 @@ def _setup_inputs(prefix, graph, review, rows, open_editor):
             row = by_id.get(key)
             step = review.steps.get(key, {})
             selected = row.selection if row else None
-            detail = screen.get(key) or " ".join(step.get("issues", []))
+            detail = " ".join(step.get("issues", [])) or screen.get(key)
             consumers = consumer_kinds(graph, key)
+            if data["kind"] == "interaction_reference" and not detail:
+                params = data["params"]
+                detail = f'Native interactions · {params["analysis_run"]} · {params["analysis_item"]}'
+            if data["kind"] == "docked_pose_source" and data["params"].get("source_step") and not detail:
+                params = data["params"]
+                detail = f'{params["pose_input"]} · {params["source_job"]} · {params["source_step"]}'
             if data["kind"] == "sequence_set_input" and not data["params"]["sequences"].strip():
                 detail = "Select one or more protein sequences from Datasets."
             elif data["kind"] == "compound_set_input" and not data["params"]["compound_set_file"]:
@@ -284,6 +294,13 @@ def _setup_inputs(prefix, graph, review, rows, open_editor):
                 detail = "Choose the matching ligand SDF from Datasets."
             elif data["kind"] == "md_source" and not data["params"].get("source_run_dir") and not accepts_trajectory_batch(graph, key):
                 detail = "Choose one production segment and its topology from My Results."
+            if data["kind"] == "docked_pose_source" and not step.get("issues"):
+                from .screening_workload import run_estimate
+
+                try:
+                    detail = run_estimate(graph, key, owner_id, project_id) or detail
+                except (OSError, ValueError, KeyError, PermissionError):
+                    detail = "Check access, scores, target and cutoff to estimate this selection."
             if not detail and selected:
                 detail = selected.summary
                 if selected.labels:
@@ -301,7 +318,7 @@ def _setup_inputs(prefix, graph, review, rows, open_editor):
                 title, value, action = st.columns([1.2, 2.7, 1.3], vertical_alignment="center")
                 title.text(labels[key])
                 value.text(" ".join(step["issues"]))
-                label = "Edit docking" if nodes[key]["kind"].startswith("tile_docking_") else "Edit step"
+                label = _input_action(nodes[key], "Edit docking" if nodes[key]["kind"].startswith("tile_docking_") else "Edit step")
                 action.button(label, key=prefix + "-setup-fix-" + key, width="stretch",
                               on_click=open_editor, args=(prefix, key))
         for issue in review.issues:
@@ -348,7 +365,7 @@ def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_
 
     rows = execution_rows(review, read_path=dataset_structure_input.readable_input_path, names=graph_structure_names(graph, project_id))
     if setup:
-        _setup_inputs(prefix, graph, review, rows, open_editor)
+        _setup_inputs(prefix, graph, review, rows, open_editor, owner_id, project_id)
     if not rows:
         if setup:
             st.info("Open the canvas to finish connecting steps before estimating the work.")

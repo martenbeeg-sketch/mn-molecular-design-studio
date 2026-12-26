@@ -1657,6 +1657,14 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
     def complete(node_id, output, key, status="completed"):
         from mn_molecular_design_studio import candidate_sets
         category = NODE_CATALOG[nodes[node_id]["data"]["kind"]]["category"]
+        if nodes[node_id]["data"]["kind"] == "tile_complex_prepare" and "tile_artifact" in output:
+            # A cached preparation can be shared by multiple drafts. Bind the
+            # ligand from this graph's verified input, never a cached selection.
+            artifact = output["tile_artifact"] = dict(output["tile_artifact"])
+            artifact.pop("md_pose", None)
+            if pose := node_states[node_id].get("selected_md_pose"):
+                artifact["md_pose"] = pose
+                key = fingerprint(kind, pose, [key])
         source_parents = [output_for_edge(edge) for edge in plan["incoming_edges"][node_id]
                           if edge["source"] in outputs and not (
                               nodes[node_id]["data"]["kind"] == "prediction_af3_cuda" and edge["targetHandle"] == "target")]
@@ -1764,6 +1772,18 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
         persist()
     try:
         update_status(parent, "running", campaign_name=pipeline_name, current_phase="Scheduling pipeline steps")
+        # Check access and freeze the selected analysis before any new engine job starts.
+        references_by_node = {}
+        reference_user = None
+        for key in plan["order"]:
+            data = nodes[key]["data"]
+            if data["kind"] == "interaction_reference" and data.get("enabled", True):
+                from mn_molecular_design_studio.cluster.candidate_batches import actor
+                from mn_molecular_design_studio.interaction_profile import reference
+
+                reference_user = actor(owner_id, project_id, allow_development=bool(
+                    read_json(parent / "metadata.json").get("studio_development_mode")))
+                references_by_node[key] = reference(data["params"], reference_user, project_id)
         while len(outputs) < len(plan["order"]):
             if cancelled[0] or read_json(parent / "metadata.json").get("status") == "cancelled":
                 cancel_graph_children(parent)
@@ -1878,6 +1898,29 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                                    if edge["source"] in parents and edge["source"] in outputs]
                     upstream = [output_for_edge(edge) for edge in input_edges]
                     source = upstream[0] if upstream else {}
+                    prepare_pose = kind == "tile_complex_prepare" and parents and nodes[parents[0]]["data"]["kind"] == "filter"
+                    if kind != "results" and (any(item.get("no_md_pose") for item in upstream)
+                                              or prepare_pose and source.get("candidate_count") == 0):
+                        current["stop_reason"] = "No passing reference pose for MD."
+                        complete(node_id, {"no_md_pose": True}, fingerprint(kind, {"no_md_pose": True},
+                                 [item["fingerprint"] for item in upstream]), "skipped")
+                        progressed = True
+                        continue
+                    if prepare_pose:
+                        from mn_molecular_design_studio.cluster.candidate_batches import actor
+                        from mn_molecular_design_studio.screening_md import select_pose
+
+                        selected_rows = _absolute_candidates(source)
+                        user = actor(owner_id, project_id, allow_development=bool(
+                            read_json(parent / "metadata.json").get("studio_development_mode")))
+                        chosen = select_pose(selected_rows, parent, current, user, project_id,
+                                             [node_states[a] for a in ancestors_of(node_id)], persist)
+                        if chosen is None:
+                            current.update(status="running", wait_reason="Retrieving the selected pose from its workstation.")
+                            continue
+                        current.pop("wait_reason", None)
+                        current["selected_md_pose"] = chosen
+                        upstream[0] = source = {**source, "target": {"target_pdb": chosen["source_pdb"]}}
                     target_input = source.get("target") or {}
                     if ((overrides := interface_overrides.get(node_id)) and target_input.get("target_pdb")
                             and not target_input.get("target_sequence")
@@ -1940,16 +1983,64 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                                 "source_job": source["screening_run"], "field": params["connected_score_field"],
                                 "direction": params["connected_score_direction"], "threshold": params["connected_score_threshold"],
                             }]}
-                        rows, target, summary = collect(params, user, project_id)
+                        from mn_molecular_design_studio import screening_stages
+                        load_poses = collect if params["pose_input"] == screening_stages.SCORES else screening_stages.restore_stage
+                        rows, target, summary = load_poses(params, user, project_id)
                         output = _local_source(parent, node_id, rows, target)
                         write_json(Path(output["run_dir"]) / "docking_selection.json", summary)
                         complete(node_id, output, fingerprint(kind, params, [])); progressed = True; continue
+                    if kind == "interaction_reference":
+                        receipt = references_by_node[node_id]
+                        directory = parent / "artifacts/pipeline_nodes" / node_id
+                        directory.mkdir(parents=True, exist_ok=True)
+                        write_json(directory / "reference.json", receipt)
+                        complete(node_id, {"interaction_reference": receipt, "run_dir": str(directory)},
+                                 fingerprint(kind, params, [receipt["digest"]]))
+                        progressed = True
+                        continue
+                    if kind == "interaction_similarity":
+                        from mn_molecular_design_studio.interaction_profile import compare, restore_profiles, write_report
+
+                        by_port = {edge["targetHandle"]: item for edge, item in zip(input_edges, upstream, strict=True)}
+                        poses = by_port["in"]
+                        receipt = by_port["reference"]["interaction_reference"]
+                        candidates = _absolute_candidates(poses)
+                        if reference_user and any(row["raw_metadata"].get("screening_input") for row in candidates):
+                            restore_profiles(candidates, reference_user, project_id)
+                        rows = list(compare(candidates, receipt))
+                        output = _local_source(parent, node_id, rows, poses.get("target"))
+                        write_report(Path(output["run_dir"]) / "artifacts/reference_interactions.csv", rows)
+                        complete(node_id, output, fingerprint(kind, params, [poses["fingerprint"], receipt["digest"]]))
+                        progressed = True
+                        continue
+                    if kind == "tanimoto_diversity":
+                        from mn_molecular_design_studio.pose_diversity import select
+
+                        branches = {"out": [], "fail": [], "unresolved": []}
+                        for row in select(_absolute_candidates(source), params):
+                            branches[row["raw_metadata"]["selection"]["routed_to"]].append(row)
+                        output = _local_source(parent, node_id, branches.pop("out"), source.get("target"))
+                        output["port_outputs"] = {
+                            port: {**_local_source(parent, f"{node_id}_{port}", rows, source.get("target")),
+                                   "route_port": port}
+                            for port, rows in branches.items()}
+                        complete(node_id, output, fingerprint(kind, params, [source["fingerprint"]]))
+                        progressed = True
+                        continue
                     if kind == "compound_set_export":
                         path = parent / "artifacts" / "pipeline_inputs" / node_id / "selected-compounds.json"
                         path.parent.mkdir(parents=True, exist_ok=True)
-                        artifact = connected_ligand_screen.export_compounds(path, _absolute_candidates(source),
+                        poses = _absolute_candidates(source)
+                        artifact = connected_ligand_screen.export_compounds(path, poses,
                             owner_id=owner_id, project_id=project_id)
-                        complete(node_id, {"tile_artifact": artifact}, fingerprint(kind, artifact, []))
+                        output = {"tile_artifact": artifact}
+                        if any(nodes[dest]["data"]["kind"] == "results" for dest in plan["outgoing"][node_id]):
+                            # Match the first passing pose per compound used in the exported set.
+                            selected = {}
+                            for pose in poses:
+                                selected.setdefault(str(pose["raw_metadata"]["compound_id"]), pose)
+                            output.update(_local_source(parent, node_id, list(selected.values()), source.get("target")))
+                        complete(node_id, output, fingerprint(kind, artifact, []))
                         progressed = True
                         continue
                     if kind == "ligand_pose_collection":
@@ -1967,13 +2058,27 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         progressed = True
                         continue
                     if kind == "ligand_pose_consensus":
-                        by_port = {edge["targetHandle"]: item for edge, item in zip(input_edges, upstream, strict=True)}
-                        if set(by_port) != {"alpha", "beta"}:
+                        from mn_molecular_design_studio import screening_panel
+
+                        inputs = list(zip(input_edges, upstream, strict=True))
+                        if {e["targetHandle"] for e, _ in inputs} != {"alpha", "beta"}:
                             raise ValueError("Both receptor collections are required for comparison.")
-                        rows = list(connected_ligand_screen.compare_poses(
-                            _absolute_candidates(by_port["alpha"]), _absolute_candidates(by_port["beta"]), params))
+                        inputs.sort(key=lambda pair: pair[0]["targetHandle"] != "alpha")
+                        expected = [set(screening_panel.connected_engines(nodes, plan["incoming_edges"], e["source"]))
+                                    for e, _ in inputs]
+                        if params["comparison_mode"] == screening_panel.PANEL:
+                            collections = [(nodes[edge["source"]]["data"], _absolute_candidates(item))
+                                           for edge, item in inputs]
+                            rows = list(screening_panel.compare_panel(collections, params, expected_engines=expected))
+                        else:
+                            if len(inputs) != 2:
+                                raise ValueError("Choose Target panel to compare more than two receptors.")
+                            rows = list(connected_ligand_screen.compare_poses(
+                                _absolute_candidates(inputs[0][1]), _absolute_candidates(inputs[1][1]), params,
+                                expected_engines=expected))
                         output = _local_source(parent, node_id, rows)
-                        complete(node_id, output, fingerprint(kind, params, [o["fingerprint"] for o in upstream]))
+                        identity = {**params, "targets": [(e["source"], nodes[e["source"]]["data"]["label"]) for e, _ in inputs]}
+                        complete(node_id, output, fingerprint(kind, identity, [item["fingerprint"] for _, item in inputs]))
                         progressed = True
                         continue
                     if skip_analysis:
@@ -2590,7 +2695,11 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                             analysis_runs.extend(output.get("analysis_runs") or [])
                             if output.get("analysis_run"):
                                 analysis_runs.append(output["analysis_run"])
-                            review_source = {**output, "candidates_jsonl": output["review_candidates_jsonl"]} if kind == "results" and output.get("review_candidates_jsonl") else output
+                            review_source = output
+                            if kind == "results" and output.get("review_candidates_jsonl"):
+                                # Existing Results steps keep the full review table by default.
+                                if not (params.get("selected_filter_rows_only") and nodes[source_id]["data"]["kind"] == "filter"):
+                                    review_source = {**output, "candidates_jsonl": output["review_candidates_jsonl"]}
                             source_rows = _absolute_candidates(review_source) if review_source.get("candidates_jsonl") else []
                             if benchmark_results:
                                 input_kind = nodes[source_id]["data"]["kind"]

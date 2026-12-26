@@ -18,6 +18,7 @@ from mn_molecular_design_studio.binder_pipeline import (
 )
 from mn_molecular_design_studio.runtime import app_home
 from mn_molecular_design_studio.pipeline_recipes import RECIPES
+from mn_molecular_design_studio import screening_panel, screening_stages
 from mn_molecular_design_studio.pipeline_template_sync import Gallery
 from mn_molecular_design_studio.rfd4_proteina_input import (
     CUDA_FOLDING_LABEL, CUDA_FOLDING_WORKFLOW, CUDA_LABEL, CUDA_TASKS_EXCLUDED, CUDA_WORKFLOW,
@@ -255,7 +256,9 @@ NODE_CATALOG = {
     "results": _spec("results", "Results & comparison", "Results", "Collect candidate structures, measurements and linked runs from connected branches.", accepts=["backbone", "sequence", "prediction", "candidates", "analysis", "md_analysis", "md_trajectory"], output=None, color="#5d7b6c", fields=[
         field("attach_surface_predictions", "Attach surface predictions to the Dataset structure", False, kind="boolean"),
         field("publish_screening", "Add final docking and interaction results to Data Browser", True, kind="boolean"),
-        field("publish_benchmark_refolds", "Save representative benchmark refolds to Data Browser", False, kind="boolean")]),
+        field("publish_benchmark_refolds", "Save representative benchmark refolds to Data Browser", False, kind="boolean"),
+        field("selected_filter_rows_only", "Only collect passing rows from the Pass connection", False, kind="boolean",
+              help="The filter keeps its full review table. Failed and unresolved rows can go to separate Results steps.")]),
     "ipsae": _spec("ipsae", "ipSAE & Structure Analysis", "Analysis", "Analyze saved candidate structures and any saved PAE matrices, then pass measured evidence forward with candidate identity and provenance intact. Pairwise PAE enables ipSAE, directional i_pAE, and i_pDAE. Separate design and cofold complexes enable both binder-fitted shape RMSD and target-aligned binder-pose RMSD. RFD4 native target-aligned refold RMSD remains separately attributed to RFD4. No prediction is launched.", accepts=["backbone", "sequence", "prediction", "candidates"], output="candidates", workflow="analysis.ipsae", color="#9a7854", fields=[field("pae_cutoff", "ipSAE PAE cutoff (Å)", 10., minimum=0., maximum=100., help="Used only for candidates with a saved pairwise PAE matrix."), field("dist_cutoff", "Directional i_pAE contact distance (Å)", 10., minimum=0., maximum=100., help="Cα contact distance for PAE-derived i_pAE measurements."), field("ipdae_contact_cutoff", "i_pDAE contact cutoff (Å)", 8., minimum=0., maximum=100., help="Cα contact cutoff used by the BindCraft2-definition i_pDAE recalculation."), field("structure_contact_cutoff", "Interface contact distance (Å)", 4., minimum=0., maximum=100., help="Heavy-atom distance for structure contacts and designed-interface preservation."), field("hotspot_contact_cutoff", "Hotspot contact distance (Å)", 5., minimum=0., maximum=100., help="Heavy-atom distance used only when target hotspot residues are annotated." )]),
     "rosetta_metrics": _spec("rosetta_metrics", "Rosetta Interface Analysis", "Analysis", "Calculate PyRosetta interface, packing, SASA, hydrogen-bond, and binder surface metrics.", accepts=["prediction"], output="prediction", workflow="analysis.rosetta", color="#9a7854", fields=[]),
     "refold_select": _spec("refold_select", "Select best refold", "Collection",
@@ -501,10 +504,13 @@ NODE_CATALOG.update({
     "docked_pose_source": _spec("docked_pose_source", "Docking results and target", "Input",
         "Filter a connected screening run or select saved docking runs. Use the receptor recorded by the docking engine.",
         output="candidates", fields=[
+            field("pose_input", "Resume from", screening_stages.SCORES, kind="select", options=screening_stages.MODES),
+            field("source_job", "Completed pipeline", "", kind="text"),
+            field("source_step", "Saved output", "", kind="text"),
             field("docking_sources", "Docking runs and their score cutoffs", [], kind="json", section="basic"),
             field("connected_score_field", "Connected screen score", "vina_score", kind="text", section="basic"),
             field("connected_score_direction", "Connected screen ranking", "lower", kind="select", options=["lower","higher"], section="basic"),
-            field("connected_score_threshold", "Connected screen cutoff", -14.154, section="basic"),
+            {**field("connected_score_threshold", "Connected screen cutoff", None, section="basic"), "nullable": True},
             field("target_source_structure_id", "Target from Datasets", "", kind="text", section="basic"),
             field("target_contacts", "Contacts in author numbering", [], kind="json"),
             field("contact_reference_job_id", "Reference interaction result", "", kind="text"),
@@ -2963,6 +2969,13 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
                       and executions[node_id].get("workstation_batches")]
         if len(inheriting) != 1:
             raise ValueError("Initial workstation batch counts in Pipeline settings need exactly one enabled generator using those settings.")
+    contact_inputs = set()
+    if require_inputs and any(n["data"]["kind"] in {"docked_pose_source", "tile_hybrid_pose_assessment",
+                                                   "ligand_pose_consensus"} for n in nodes.values()):
+        from .connected_ligand_screen import required_contact_inputs
+
+        contact_inputs = required_contact_inputs(graph)
+
     def validate_step(node_id, node):
         kind = node["data"]["kind"]
         execution = executions[node_id]
@@ -2972,6 +2985,8 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
             raise ValueError(f"{node['data']['label']} has no collection-sharding adapter; use native execution.")
         if node["data"].get("enabled") is False:
             return
+        if kind == "ligand_pose_consensus" and not allow_incomplete:
+            screening_panel.validate_inputs(nodes, incoming_edges, node_id)
         if execution.get("workstation_batches"):
             from mn_molecular_design_studio.workflow_modes import capability
 
@@ -3042,6 +3057,18 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
                     raise PipelineInputError(node_id, "Connect multiple trajectories to MD Analysis or Results. Other MD steps require one trajectory.")
         if kind in tile_workflows.TILES:
             linked = {edge.get("targetHandle", "in"): edge["source"] for edge in incoming_edges[node_id]}
+            if node_id in contact_inputs and not node["data"]["params"]["workflow_parameters"].get("contact_residue"):
+                raise PipelineInputError(node_id, "Set the contact residue in author numbering (chain:number:name).")
+            from .screening_md import pose_preparation, validate_selection
+            if kind == "tile_complex_prepare" and "target" in linked and not allow_incomplete:
+                parent_kind = nodes[linked["target"]]["data"]["kind"]
+                if parent_kind == "filter":
+                    validate_selection(nodes, incoming_edges, node_id)
+                elif NODE_CATALOG[parent_kind]["outputs"][0]["type"] == "candidates":
+                    raise PipelineInputError(node_id, "Connect a structure or a single filtered reference pose.")
+            pose_input = (kind in OPENMM_MD_NODES or kind == "tile_md_gromacs") and pose_preparation(graph, linked.get("complex"))
+            if pose_input and {"ligand", "amber_system"} & linked.keys():
+                raise PipelineInputError(node_id, "The selected pose supplies its matching ligand. Disconnect the separate ligand or Amber system.")
             amber_preparation = None
             if kind in OPENMM_MD_NODES and "amber_system" in linked:
                 amber_preparation = nodes[linked["amber_system"]]["data"]["params"]["workflow_parameters"]
@@ -3049,6 +3076,7 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
                 tile_workflows.validate_parameters(
                     tile_workflows.TILES[kind], node["data"]["params"]["workflow_parameters"],
                     set(linked), runnable=require_inputs, amber_preparation=amber_preparation,
+                    pose_input=pose_input,
                     design_mode=node["data"]["params"].get("ligand_design_mode", ""),
                 )
             except ValueError as exc:
@@ -3121,6 +3149,16 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
             target_path = str(node["data"]["params"].get("target_pdb") or "").strip()
             if not target_path or (require_files and not Path(target_path).expanduser().is_file()):
                 raise PipelineInputError(node_id, "Choose an existing imported receptor structure.")
+            if any(nodes[dest]["data"]["kind"] == "active_docking" and
+                   nodes[dest]["data"]["params"]["docking_mode"] in {"hybrid", "ligand_based"}
+                   for dest in outgoing[node_id]):
+                target = node["data"]["params"]
+                ligand = target.get("reference_ligand_sdf") or target.get("alignment_ligand_sdf")
+                if not ligand or (require_files and not Path(ligand).expanduser().is_file()):
+                    raise PipelineInputError(node_id, "Choose the reference ligand SDF for this docking mode.")
+        if require_inputs and kind == "active_accumulate" and not node["data"]["params"]["retained_pose_count"]:
+            if any(n["data"]["kind"] == "active_results" and outgoing[n["id"]] for n in nodes.values()):
+                raise PipelineInputError(node_id, "Retain poses for the connected selection step.")
         if require_inputs and kind == 'cofold_input':
             params = node['data']['params']
             from mn_molecular_design_studio.pipeline_molecule_inputs import PROTEIN_PARTNER_TASKS, WIRED_FIELDS
@@ -3226,20 +3264,40 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
             match = re.fullmatch(r"(\d+)(?:-(\d+))?", length)
             if not match or not 1 <= int(match[1]) <= int(match[2] or match[1]) <= 10000:
                 raise ValueError("Binder length must be a positive length or range, such as 74 or 60-100.")
+        if require_inputs and kind == "interaction_reference":
+            selection = node["data"]["params"]
+            if not (re.fullmatch(r"[a-zA-Z0-9_-]+", selection["analysis_run"])
+                    and re.fullmatch(r"item_[0-9]+", selection["analysis_item"])
+                    and re.fullmatch(r"[a-f0-9]{64}", selection["profile_digest"])):
+                raise PipelineInputError(node_id, "Choose an analyzed ligand pose for the interaction reference.")
         if kind == "docked_pose_source":
             from mn_molecular_design_studio.docked_pose_shortlist import check_selection, normalize_contact_rules
 
             params = node["data"]["params"]
             try:
-                check_selection(params["docking_sources"], require_cutoffs=require_inputs and not incoming[node_id])
+                saved = params["pose_input"] != screening_stages.SCORES
+                if saved and incoming[node_id]:
+                    raise ValueError("Disconnect the screen before choosing a saved pipeline stage.")
+                if saved and require_inputs and not (params["source_job"] and params["source_step"]):
+                    raise ValueError("Choose a completed pipeline and its saved output.")
+                if any(e.get("sourceHandle") == "pose_evidence" for e in outgoing_edges[node_id]):
+                    if params["pose_input"] != screening_stages.EVIDENCE and not allow_incomplete:
+                        raise ValueError("Choose saved engine poses for the pose evidence connection.")
+                if saved and params["pose_input"] != screening_stages.POSES and "docked_pose_assess" in consumer_kinds(graph, node_id):
+                    raise ValueError("Choose selected poses or docking scores before running a new pose assessment.")
+                check_selection(params["docking_sources"], require_cutoffs=require_inputs and not incoming[node_id] and not saved)
+                if require_inputs and incoming[node_id] and params["connected_score_threshold"] is None:
+                    raise ValueError("Set the score cutoff for the connected screen.")
                 params["target_contacts"] = normalize_contact_rules(params["target_contacts"])
+                if node_id in contact_inputs and not params["target_contacts"]:
+                    raise ValueError("Add a primary contact under Interaction tools and contact rules for the H-bond filter.")
             except ValueError as exc:
                 raise PipelineInputError(node_id, str(exc)) from exc
         if require_inputs and kind == "tile_hybrid_pose_assessment":
             from mn_molecular_design_studio.candidate_execution import node_policy
 
             if node_policy(graph, node["data"])["mode"] != "sharded":
-                raise PipelineInputError(node_id, "Enable batches for worker-local Hybrid docking and assessment.")
+                raise PipelineInputError(node_id, "Enable batches for worker-local docking and assessment.")
         if require_inputs and kind == "docked_pose_assess":
             from mn_molecular_design_studio.docked_pose_shortlist import assessment_tools
 
@@ -3665,10 +3723,12 @@ _TEMPLATE_INPUT_FIELDS = {
     "bioemu2_structure_text", "centroid_manifest", "condition_spec", "dna_sequences", "feature_manifest",
     "library_id", "ligand", "ligand_ccd_codes", "ligand_selection", "ligand_smiles", "manual_ids",
     "motif_example", "partner_protein_sequences", "protein_selection", "protein_sequences", "rna_sequences",
-    "docking_sources", "target_contacts", "run_reference", "scaffold_ids", "selected_candidate_ids", "selected_docking_poses", "target_name",
+    "docking_sources", "connected_score_threshold", "target_contacts", "run_reference", "scaffold_ids",
+    "selected_candidate_ids", "selected_docking_poses", "target_name",
     "target_protein_sequences", "target_sequence", "target_source_molecule_id", "target_source_structure_id",
     "topology_relative_path", "worker_nodes", "gpu_selection", "ssh_user", "deadline_at",
-    "gpu_device", "workstation_selection", "option_id", "project_id", "job_id", "run_id", "source_job",
+    "gpu_device", "workstation_selection", "option_id", "project_id", "job_id", "run_id", "source_job", "source_step",
+    "analysis_run", "analysis_item", "profile_digest",
     "dataset_id", "molecule_id", "structure_id", "sequence", "smiles",
     "chain", "chains", "chain_ids", "hotspots", "coldspots", "fixed_residues", "designed_residues",
     "fixed_sequence_positions", "non_binding_residues", "motif_residues", "bias_aa_per_residue",
@@ -3950,6 +4010,42 @@ NODE_CATALOG["active_results"]["outputs"] = [
     {"id": "out", "label": "Completed screening run", "type": "screening_run"}]
 NODE_CATALOG["docked_pose_source"]["inputs"] = [
     {"id": "screen", "label": "Completed screening run", "accepts": ["screening_run"], "optional": True}]
+NODE_CATALOG["docked_pose_source"]["outputs"].append(
+    {"id": "pose_evidence", "label": "Saved engine poses", "type": "ligand_pose_evidence"})
+
+NODE_CATALOG["interaction_reference"] = _spec(
+    "interaction_reference", "Reference interaction profile", "Input",
+    "Choose a saved Native Ligand Interactions pose. Reuse its measured contacts across comparisons.",
+    output="interaction_profile", formats=(), fields=[
+        field("analysis_run", "Interaction analysis", "", kind="text"),
+        field("analysis_item", "Analyzed pose", "", kind="text"),
+        field("profile_digest", "Verified profile", "", kind="text")])
+NODE_CATALOG["interaction_reference"]["outputs"][0]["label"] = "Reference contacts"
+NODE_CATALOG["interaction_similarity"] = _spec(
+    "interaction_similarity", "Compare ligand interactions", "Analysis",
+    "Compare each analyzed pose with the connected reference by residue, backbone or side chain and interaction type.",
+    accepts=["prediction", "candidates"], output="candidates", formats=())
+NODE_CATALOG["interaction_similarity"]["inputs"].append(
+    {"id": "reference", "label": "Reference contacts", "accepts": ["interaction_profile"]})
+
+NODE_CATALOG["tanimoto_diversity"] = _spec(
+    "tanimoto_diversity", "Tanimoto diversity", "Collection",
+    "Keep representatives from each chemical cluster. Uses feature Morgan fingerprints (radius 2, "
+    "1024 bits, chirality). The first matching leader wins. Leave ranking blank to keep input order.",
+    accepts=["candidates", "prediction"], output="candidates", formats=(), fields=[
+        field("similarity_threshold", "Tanimoto similarity", .60, minimum=.01, maximum=1., section="basic"),
+        field("cluster_limit", "Maximum clusters", 25, minimum=1, maximum=1000, section="basic"),
+        field("members_per_cluster", "Compounds per cluster", 3, minimum=1, maximum=1000, section="basic"),
+        field("ranking_metric", "Rank by measurement (optional)", "", kind="text", section="basic"),
+        field("energy_tiebreak", "Break ties by lower Rosetta interface energy", False, kind="boolean", section="basic",
+              help="Use only with comparable FastRelax scores. Missing energies rank last within a tie."),
+        field("higher_is_better", "Higher scores first", False, kind="boolean", section="basic"),
+    ])
+NODE_CATALOG["tanimoto_diversity"]["outputs"] = [
+    {"id": "out", "label": "Representatives", "type": "candidates"},
+    {"id": "fail", "label": "Other compounds", "type": "candidates"},
+    {"id": "unresolved", "label": "Review", "type": "candidates"},
+]
 
 NODE_CATALOG["compound_set_export"] = _spec(
     "compound_set_export", "Build compound set from passing poses", "Collection",
@@ -3960,19 +4056,30 @@ NODE_CATALOG["compound_set_export"]["outputs"][0]["label"] = "Compound set"
 NODE_CATALOG["ligand_pose_collection"] = _spec(
     "ligand_pose_collection", "Collect ligand-pose evidence", "Collection",
     "Collect ligand poses from multiple engines in the same receptor frame. Preserve each engine's evidence.",
-    accepts=["ligand_pose_evidence"], output="ligand_pose_evidence", formats=(), fields=[])
+    accepts=["ligand_pose_evidence"], output="ligand_pose_evidence", formats=(), fields=[
+       field("criterion", "Target panel criterion", screening_panel.REPORT, kind="select",
+             options=screening_panel.CRITERIA, section="basic",
+             help="Used in Target panel mode. Require accepts a contact from any engine. Avoid requires a measured absence across all engines."),
+       field("panel_slot", "Target number in panel results", 1, minimum=1, maximum=100,
+             help="Use a different number for each target. This identifies its measurements in filters and exports.")])
 NODE_CATALOG["ligand_pose_collection"]["inputs"][0].update(label="Ligand-pose evidence", multiple=True)
 NODE_CATALOG["ligand_pose_collection"]["outputs"][0]["label"] = "Ligand-pose collection"
 
 NODE_CATALOG["ligand_pose_consensus"] = _spec(
     "ligand_pose_consensus", "Compare ligand poses across engines", "Analysis",
-    "Compare symmetry-aware heavy-atom RMSD for the same ligand in one receptor frame. Report separate alpha and beta evidence.",
+    "Compare engines within each receptor frame and join the results by compound ID.",
     output="candidates", formats=(), fields=[
+       field("comparison_mode", "Compare", screening_panel.PAIR, kind="select", section="basic",
+             options=[screening_panel.PAIR, screening_panel.PANEL],
+             help="Target panel applies the criterion set on each pose collection."),
+       field("reference_contact", "Contact required for each reference vote", screening_panel.REPORTED,
+             kind="select", section="basic", options=list(screening_panel.REFERENCE_CONTACTS),
+             help="Use the same site on each reference engine. Angle support requires native bonded-hydrogen evidence."),
        field("rmsd_cutoff", "Pose agreement RMSD (Å)", 2., minimum=.01, maximum=20., section="basic"),
-       field("minimum_agreeing_engines", "Minimum agreeing engines on the primary receptor", 2, minimum=2, maximum=10, section="basic")])
+       field("minimum_agreeing_engines", "Minimum agreeing engines", 2, minimum=2, maximum=10, section="basic")])
 NODE_CATALOG["ligand_pose_consensus"]["inputs"] = [
-    {"id": "alpha", "label": "Primary receptor poses", "accepts": ["ligand_pose_evidence"]},
-    {"id": "beta", "label": "Counter-target poses", "accepts": ["ligand_pose_evidence"]}]
+    {"id": "alpha", "label": "Reference receptor poses", "accepts": ["ligand_pose_evidence"]},
+    {"id": "beta", "label": "Additional receptor poses", "accepts": ["ligand_pose_evidence"], "multiple": True}]
 
 NODE_CATALOG["compound_set_input"] = _spec(
     "compound_set_input", "Compound set", "Input", "Use one saved compound selection across docking and cofolding branches.",
@@ -4046,7 +4153,7 @@ for _kind, _tile in tile_workflows.TILES.items():
         if _port["id"] == "structures":
             _port.update(accepts=["structure_set", "target"], label="Starting structures")
     if _kind == "tile_complex_prepare":
-        _node["inputs"][0].update(label="Structure to prepare", accepts=["target", "prepared_complex"])
+        _node["inputs"][0].update(label="Structure to prepare", accepts=["target", "prepared_complex", "candidates"])
     if _kind == "tile_af3_jax":
         _node["inputs"][0]["label"] = "Protein template"
     if _kind == "tile_tmol":
@@ -4068,6 +4175,11 @@ NODE_CATALOG["results"]["inputs"][0]["accepts"].extend(
 def _declared_output_metrics(kind: str, spec: dict | None = None) -> list[dict]:
     """Return metric declarations from the registry or shared output vocabulary."""
     spec = spec or NODE_CATALOG[kind]
+    if kind == "interaction_similarity":
+        from .interaction_profile import METRICS
+
+        return [dict(field=field, label=label, unit=unit, method="Reference interactions")
+                for field, label, unit in METRICS]
     explicit = spec.get("output_metrics")
     if explicit is not None:
         return copy.deepcopy(list(explicit))
@@ -4078,6 +4190,13 @@ def _declared_output_metrics(kind: str, spec: dict | None = None) -> list[dict]:
             metrics = list(measure_capabilities(spec["engine_profile"]))
     except (ImportError, KeyError, TypeError, ValueError):
         metrics = []
+    if kind == "docked_pose_assess":
+        metrics.extend([
+            dict(field="shortlist_target_direct_hbond_residues", label="Selected residues with a direct H-bond",
+                 unit="count", method="Contact rules"),
+            dict(field="posebusters_failed_test_count", label="Failed PoseBusters checks",
+                 unit="count", method="PoseBusters"),
+        ])
     if kind in {"tile_hybrid_pose_assessment", "tile_pose_redocking", "docked_pose_assess"}:
         metrics.append({"field": "target_hydrogen_bond_regions", "label": "Residue regions with a direct hydrogen bond",
                         "unit": "count", "method": "Native ligand interactions"})
@@ -4086,8 +4205,11 @@ def _declared_output_metrics(kind: str, spec: dict | None = None) -> list[dict]:
                        for field, label, unit in (
             ("primary_pose_consensus_pass", "Primary pose agreement", "0 or 1"),
             ("primary_side_chain_hbond", "Primary side-chain hydrogen bond", "0 or 1"),
+            ("primary_angle_supported", "Primary angle-supported side-chain H-bond", "0 or 1"),
             ("primary_posebusters_pass", "Primary PoseBusters pass", "0 or 1"),
             ("counter_any_residue_hbond", "Counter-receptor hydrogen bond", "0 or 1"),
+            ("counter_any_proximity", "Counter-receptor proximity within 4.5 Å", "0 or 1"),
+            ("counter_evaluated_engines", "Counter engines with H-bond evidence", "count"),
             ("primary_consensus_engine_count", "Agreeing primary engines", "count"),
             ("primary_t3_pharmit_fraction", "Primary Pharmit match", "fraction"),
             ("counter_t3_pharmit_fraction", "Counter-receptor Pharmit match", "fraction")))
@@ -4218,6 +4340,12 @@ def filter_metric_options(graph: dict, node_id: str, observed_candidates=()) -> 
             continue
         seen.add(current)
         ancestors.append(current)
+        upstream = nodes.get(current, {}).get("data", {})
+        if (upstream.get("kind") == "ligand_pose_consensus"
+                and upstream.get("params", {}).get("comparison_mode") == screening_panel.PANEL):
+            # Raw engine measurements are nested in the evidence. Only panel
+            # measurements are directly available on the joined compound row.
+            continue
         pending.extend(incoming.get(current, []))
 
     options: dict[tuple[str, str], dict] = {}
@@ -4227,7 +4355,12 @@ def filter_metric_options(graph: dict, node_id: str, observed_candidates=()) -> 
         if kind not in NODE_CATALOG:
             continue
         spec = NODE_CATALOG[kind]
-        for metric in _declared_output_metrics(kind, spec):
+        declared = _declared_output_metrics(kind, spec)
+        if kind == "ligand_pose_consensus" and node["data"]["params"].get("comparison_mode") == screening_panel.PANEL:
+            declared = screening_panel.metrics_for(
+                nodes[key]["data"] for key in incoming.get(ancestor, [])
+                if key in nodes and nodes[key]["data"]["kind"] == "ligand_pose_collection")
+        for metric in declared:
             field_name = str(metric.get("field") or metric.get("key") or "").strip()
             if not field_name:
                 continue

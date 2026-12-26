@@ -68,6 +68,12 @@ def build_capability_graph(kind, *, prediction_mode=None, ligand_design_mode="",
         graph = new_graph("md_analysis")
     elif kind == "tile_opengbsa":
         graph = new_graph("opengbsa_analysis")
+    elif kind in {"interaction_reference", "interaction_similarity"}:
+        from .pipeline_graph import use_shared_pipeline_template
+        graph = use_shared_pipeline_template("reference_hits")
+    elif kind == "tanimoto_diversity":
+        from .pipeline_graph import use_shared_pipeline_template
+        graph = use_shared_pipeline_template("diverse_poses")
     elif kind in {"docked_pose_rank", "compound_set_export"}:
         # Reuse the registered saved-results starter. Both entries require a
         # collection and cannot start with a disconnected block.

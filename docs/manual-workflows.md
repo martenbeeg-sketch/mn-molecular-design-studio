@@ -365,6 +365,203 @@ draft qualifies, the picker explains which connection is missing.
 See [Visual pipelines](visual-pipelines.md) for connections, keyboard shortcuts,
 autosave recovery and versions.
 
+### Start or resume a small-molecule screen
+
+Open **Pipelines → Templates → Small molecules**. Each **Open canvas**
+button creates an editable draft with the connections already in place.
+Double-click a node to edit it. Only **Run** submits jobs.
+
+| Main workflow | Where it starts and stops |
+|---|---|
+| Library preparation and screening | Compound files through fingerprints and centroids to a Uni-Dock Pro Hybrid screen |
+| Hit selection and interaction analysis | Saved docking scores through pose assessment to three lists for review |
+| Multi-target and multi-engine comparison | A shared compound set through parallel engine branches to a comparison by compound |
+| Compound selection for MD | Saved measurements through a ranking filter to a shortlist, without starting MD |
+| Complete library-to-MD workflow | Compound files through screening and comparison to OpenMM and trajectory analysis |
+
+In the complete workflow, set the screening receptor, retained-pose budget
+and score cutoff. Choose the reference and comparison structures and their
+ligands in the redocking branches. The default runs two engines per target.
+The first target requires engine agreement. The second reports usable poses.
+Edit each collection to change its criterion.
+
+The **Select MD pose** filter requires a PoseBusters pass
+and ranks by agreeing engines on the reference target. Keep the limit at one.
+The full comparison remains available in Results. If the MD filter selects
+nothing, the preparation, simulation and analysis steps are skipped. A missing
+or changed file stops that branch. The workflow verifies the selected complex
+and matching ligand together, then sends the prepared complex and bound
+ligand to OpenMM. Review production duration and replica settings before Run.
+The connected analysis uses the recorded production trajectory and topology.
+
+Use **Start at a stage** to find individual steps, or choose **All workflows**
+for additional templates. Available templates depend on the tool preset.
+
+| Stages | What to do |
+|---|---|
+| 1–3 | Prepare a library, choose centroids and screen the compounds. |
+| 4–6 | Review scores, assess the selected poses and filter the recorded interactions. |
+| 7–9 | Screen an additional target, redock hits or compare saved engine poses. |
+| 10 | Rank the shortlist and inspect individual poses in My Results. |
+| 11–13 | Choose a complex, prepare it, run a simulation and review the trajectory. |
+
+For a saved step, open **Choose saved step** in setup. Select a completed
+pipeline and an output in the current project on the workstation holding
+the results. The score distribution and measurement previews sample the
+input. The saved source stays unchanged when you run a new filter. Earlier
+runs without retained geometry cannot supply a pose comparison.
+
+To keep exactly the compounds selected at a previous step, choose
+**Screen a saved shortlist** in stage 7, **Redock a saved shortlist** in
+stage 8 or **Saved shortlist** under **Start from** in stage 9. Choose the
+filter that made the selection, even if it was in the middle of a pipeline.
+Only compounds with a passing decision and recorded chemistry continue.
+Choose **Saved measurements** instead if you want to change the filter.
+
+**Compare several targets** under stage 9
+
+1. Expand **Configure target comparison**. Choose an input and 2–10 targets.
+   **Compound library** includes preparation, a Hybrid screen, assessment
+   and filtering. **Selected compounds** starts at redocking. **Saved engine
+   poses** skips the engine jobs. Choose a separate collection for each target.
+2. Name each target and choose engines when running new jobs. The reference
+   target supplies the representative pose. Choose **Report poses** for
+   observation, **Engine agreement** to check agreement within that receptor,
+   or **Pass PoseBusters** to check the representative pose.
+3. For a contact criterion, use the same site across engines on that target.
+   **Require** needs a positive observation. **Avoid** needs a measured
+   absence across all engines. An unknown outcome goes to review.
+4. Choose **Open comparison canvas**. Check the wired inputs, settings and individual
+   batches. Change a criterion on its pose collection or edit the agreement
+   threshold on **Compare targets by compound**. The final filter can use
+   individual target measurements. Target numbers identify columns in the
+   exported assessment table. Review the shortlist before starting MD.
+
+**Other starting points**
+
+| What you have | Template | What you get |
+|---|---|---|
+| Compound files | **Prepare and screen a library** | Fingerprints, centroids and a Uni-Dock Pro Hybrid screen |
+| A registered library and centroids | **Large-library screen** | A screen without repeating preparation |
+| Saved scores and a diversity target | **Select diverse docking hits** | Ranked representatives, other compounds and rows that need review |
+| Saved scores and two receptors | **From docking results to a receptor pair shortlist** | Primary and counter screening, four engines per receptor and a shortlist for review |
+| Saved docking runs | **Counter-screen saved docking hits** | Compounds that pass primary contact and geometry checks and lack a measured counter-site H-bond |
+| Selected compounds and one receptor | **Redock with four engines** | Uni-Dock Pro Hybrid, RosettaLigand, AlphaFold 3 and Mol-1 results side by side |
+| Selected compounds and two receptors | **Compare two receptors for MD** | Separate lists of shortlisted, rejected and unresolved compounds |
+| Compound files and a defined two-receptor study | **Library to MD shortlist** | All stages connected, ending at the same three lists |
+
+If you still need to decide on a score cutoff, start with **Prepare and
+screen a library**. Inspect the score distribution in **My Results** before
+using **Counter-screen saved docking hits**. To assess saved poses without a
+second receptor, use **Docked poses to MD shortlist**.
+
+**Compare poses with a reference ligand**
+
+Choose **Small molecules → Start at a stage**. Both templates use the same
+reference input and comparison step. Choose the starting point that matches
+the decision you want to make.
+
+- **Filter interactions → Compare hits with a reference ligand** ends with
+  representative selection. It ranks eligible poses by interaction similarity
+  and breaks ties by lower Rosetta interface energy. Tanimoto starts at 0.60
+  with one representative per cluster and up to 25 clusters. Adjust both
+  limits before Run. Other qualifying compounds, failed checks and missing
+  evidence have separate Results outputs.
+- **Compare target and engine results → Reference interactions to a receptor
+  pair shortlist** sends every qualifying compound to the counter-screen
+  by default. Change the ranking or set a limit in the filter if needed.
+  The subsequent redocking and cofolding steps use their own receptor inputs.
+
+1. Open **Choose reference interactions**. Select a saved **Native Ligand
+   Interactions** analysis and one completed pose. For a Dataset analysis,
+   link its Dataset to the project. Review the contacts and hydrogen bonds,
+   then save the step. The pipeline checks the selected report again at Run.
+   You can connect this input to several comparisons.
+2. Select the docking run and score cutoff. Set the required site in
+   **Interaction tools and contact rules**. A contact rule can require a
+   bond that the reference ligand itself does not make.
+3. **Compare each pose to the reference** measures all assessed poses before
+   any chemical diversity selection. Contact coverage is the fraction of
+   reference contact residues touched. Interaction similarity is the number
+   of shared typed interactions divided by the number in either pose.
+   Each distinct combination of residue, backbone or side chain, and
+   interaction type counts once. Hydrogen-bond recovery uses reference
+   hydrogen bonds as its denominator and stays blank when there are none.
+   Pharmit feature matching is a separate optional measurement.
+4. Set thresholds in **Require H-bond and valid geometry**. The starters
+   require a direct hydrogen bond at a selected site, zero failed PoseBusters
+   checks and a measured similarity for ranking. They impose no minimum
+   similarity. Fractions use the range 0 to 1. The comparison step saves
+   `reference_interactions.csv` with the original measurements and missing
+   interactions for each pose.
+
+Comparisons need a shared author numbering map or the same verified receptor
+and residue numbering. New native assessments carry their contact profile
+with the results. For older saved measurements Studio can recover verified
+reports on the local workstation. A missing or incompatible profile leaves
+the score blank for review.
+
+**Reuse a receptor pair workflow**
+
+In **Small molecules**, choose **Start at a stage → Compare target and engine
+results → From docking results to a receptor pair shortlist**. Edit and save
+the connected steps on the canvas. You can change the library, receptors,
+sites and engines for each study.
+
+- Open **Set score cutoff and primary contacts** and select a saved run.
+  Classic uses the Vina cutoff. The optional presets are **Classic · Vina
+  ≤ −10.463** and **Hybrid ≤ −14.154**. Choose a cutoff appropriate to your
+  study. The distribution counts the full score table. Run setup estimates
+  how many poses have a recorded reference and how many batches that could
+  mean. The actual count depends on available files.
+- Set the Uni-Dock Pro mode separately in the counter-screen and redocking
+  steps. Selecting a saved score cutoff leaves those choices unchanged.
+- For optional diversity selection, insert **Tanimoto diversity** between
+  **Require H-bond and valid geometry** and **Collect primary hits**. Connect
+  **Representatives** to the latter. To start from scores alone, use
+  **Select hits by score → Select diverse docking hits**. The first matching
+  cluster wins, so check the ranking field and direction.
+- In **Compare poses by compound**, choose the contact required for each
+  reference vote. This starter uses angle-supported side-chain H-bonds.
+  The reported option also accepts distance-only H-bonds. Choose **No
+  contact required** for geometry agreement alone. Each engine must pass
+  PoseBusters and match the input chemistry. Every pair of agreeing poses
+  must be within the RMSD limit in one receptor frame.
+- In **Check agreement, geometry and contacts**, the counter rule requires
+  a measured absence of H-bonds across the counter engines. Missing evidence
+  cannot establish absence. To exclude proximity as well, add the counter
+  proximity measurement with a maximum of zero. Review the three outputs
+  before using any poses for MD.
+
+For **Library to MD shortlist**, check each stage before submitting.
+
+1. Select the compound files, library name and output folders. Set the
+   screening receptor, reference ligand, docking box and available computers.
+   The initial sample and retained-pose budget are separate. The starter
+   keeps up to 1,000 winning poses, one per unique compound. Increase this
+   before launching if you need a larger pool for contact checks. The screen
+   uses batches of 10,000 and stops on convergence or after ten rounds.
+2. Open **Set score cutoff and primary contacts**. Enter the cutoff and add a
+   site under **Interaction tools and contact rules**. The first filter asks
+   for a direct H-bond at a chosen site and zero failed PoseBusters checks.
+   Review the filter if your study uses a different interaction.
+3. Configure the counter-receptor, its reference ligand, residue map and site.
+   The counter-screen requires a PoseBusters pass and measured zero H-bonds
+   at that site. Missing measurements cannot pass. Both assessment stages
+   use batches of 500.
+4. Choose the matching primary receptor and ligand for redocking. The
+   counter-receptor and ligand are already connected. Set the docking box,
+   residue numbering file, Pharmit query and contact for each engine in
+   the corresponding receptor frame. Review the AlphaFold 3 terms in its
+   steps. Redocking starts at 50 compounds per batch. Adjust individual
+   steps under **Pipeline settings**.
+5. Review the final filter. The default asks for two engines to agree within
+   2 Å on the primary pose, a primary side-chain H-bond, passing geometry and
+   no measured counter-site H-bond. Inspect **Review missing evidence**
+   separately. **Library to MD shortlist** stops here for review. Choose
+   **Complete library-to-MD workflow** to include simulation and analysis.
+   Both workflows leave Data Browser publication off by default.
+
 ## Route recorded outcomes to reports
 
 1. Open a pipeline in a project. Choose **Decisions** in the editor toolbar.

@@ -2,11 +2,71 @@
 from __future__ import annotations
 
 import copy
+import math
 from collections import defaultdict
 from itertools import combinations
 from pathlib import Path
 
 from mn_molecular_design_studio.cache_provenance import file_digest
+
+
+def required_contact_inputs(graph):
+    """Find settings needed by downstream filters, even after renaming or rewiring."""
+    from .candidate_selection import selection_policy
+    from .screening_panel import CONTACTS, PANEL, REFERENCE_CONTACTS
+
+    nodes = {node["id"]: node for node in graph["nodes"]}
+    incoming_edges = defaultdict(list)
+    for edge in graph["edges"]:
+        if edge["source"] in nodes:
+            incoming_edges[edge["target"]].append(edge)
+
+    def parents(key, kind, port=None, seen=frozenset()):
+        if key in seen:
+            return
+        for edge in incoming_edges[key]:
+            if port and edge.get("targetHandle") != port:
+                continue
+            source = edge["source"]
+            if nodes[source]["data"]["kind"] == kind and nodes[source]["data"].get("enabled", True):
+                yield source
+            elif nodes[source]["data"]["kind"] in {"tanimoto_diversity", "interaction_similarity"}:
+                yield from parents(source, kind, port="in", seen=seen | {key})
+
+    required = set()
+    for key, node in nodes.items():
+        data = node["data"]
+        if (data["kind"] == "ligand_pose_consensus" and data.get("enabled", True)
+                and data["params"].get("comparison_mode") == PANEL):
+            for collection in parents(key, "ligand_pose_collection"):
+                if nodes[collection]["data"]["params"]["criterion"] in CONTACTS:
+                    required.update(parents(collection, "tile_pose_redocking"))
+        if (data["kind"] == "ligand_pose_consensus" and data.get("enabled", True)
+                and data["params"].get("comparison_mode") != PANEL
+                and REFERENCE_CONTACTS.get(data["params"].get("reference_contact"))):
+            for collection in parents(key, "ligand_pose_collection", "alpha"):
+                required.update(parents(collection, "tile_pose_redocking"))
+        if data["kind"] != "filter" or not data.get("enabled", True):
+            continue
+        try:
+            policy = selection_policy(data["params"])
+        except ValueError:
+            continue  # The filter editor reports invalid rules separately.
+        fields = set(policy["required_metrics"])
+        if policy["rule_logic"] == "all" or len(policy["rules"]) == 1:
+            fields.update(rule["field"] for rule in policy["rules"])
+        if "shortlist_target_direct_hbond_residues" in fields:
+            for assessment in parents(key, "docked_pose_assess"):
+                required.update(parents(assessment, "docked_pose_source"))
+        if "target_hydrogen_bond_regions" in fields:
+            required.update(parents(key, "tile_hybrid_pose_assessment"))
+        for comparison in parents(key, "ligand_pose_consensus"):
+            for metric, port in (("primary_side_chain_hbond", "alpha"), ("primary_angle_supported", "alpha"),
+                                 ("counter_any_residue_hbond", "beta"), ("counter_any_proximity", "beta")):
+                if metric in fields:
+                    for collection in parents(comparison, "ligand_pose_collection", port):
+                        required.update(parents(collection, "tile_pose_redocking"))
+    return required
 
 
 def screen_execution_plan(plan):
@@ -120,78 +180,138 @@ def pose_evidence(ligand_sdf):
     return {"smiles": smiles, "xyz": [[round(v, 3) for v in conformer.GetAtomPosition(index)] for index in order]}
 
 
-def _rdkit_pose(receipt):
+def _rdkit_pose(receipt, original):
+    """Match the submitted ligand, preserving specified stereochemistry and the receptor frame."""
     from rdkit import Chem
+    from rdkit.Chem.MolStandardize import rdMolStandardize
 
     mol = Chem.MolFromSmiles(receipt["smiles"])
-    if mol is None or len(receipt["xyz"]) != mol.GetNumAtoms():
+    source = Chem.MolFromSmiles(original)
+    if not mol or not source or not mol.GetNumAtoms() or len(receipt["xyz"]) != mol.GetNumAtoms():
         raise ValueError("Pose coordinates do not match the recorded chemical graph.")
     conformer = Chem.Conformer(mol.GetNumAtoms())
     conformer.Set3D(True)
     for i, position in enumerate(receipt["xyz"]):
+        if len(position) != 3 or not all(math.isfinite(value) for value in position):
+            raise ValueError("Invalid pose coordinates.")
         conformer.SetAtomPosition(i, position)
     mol.AddConformer(conformer, assignId=True)
+    neutralize = rdMolStandardize.Uncharger()
+    mol, source = neutralize.uncharge(mol), neutralize.uncharge(source)
+    if (Chem.MolToSmiles(source, isomericSmiles=False) != Chem.MolToSmiles(mol, isomericSmiles=False)
+            or not mol.HasSubstructMatch(source, useChirality=True)):
+        raise ValueError("Pose chemistry differs from the submitted ligand.")
     return mol
 
 
-def compare_poses(alpha_rows, beta_rows, params):
-    """Build one row per compound and preserve unresolved compounds for review."""
+def _agreement_groups(engines, neighbors):
+    """Largest mutually agreeing set per pose. Edges only join distinct engines."""
+    votes = defaultdict(set)
+
+    def visit(group, remaining):
+        if group:
+            names = {engines[key] for key in group}
+            for key in group:
+                if len(names) > len(votes[key]):
+                    votes[key] = names
+        for index, key in enumerate(remaining):
+            visit((*group, key), [other for other in remaining[index + 1:] if other in neighbors[key]])
+
+    visit((), sorted(engines))
+    return votes
+
+
+def _pose_agreement(rows, params, *, contact=None):
     from rdkit import Chem
     from rdkit.Chem import rdMolAlign
 
+    models = []
+    eligible = {}
+    graphs = {}
+    for row in rows:
+        metadata, metrics = row["raw_metadata"], row["metrics"]
+        if not (metadata.get("pose_geometry") and metadata.get("pose_reference_sha256")
+                and metadata.get("ligand_smiles") and metrics.get("pose_engine")):
+            continue
+        try:
+            mol = _rdkit_pose(metadata["pose_geometry"], metadata["ligand_smiles"])
+        except (ValueError, KeyError, TypeError, RuntimeError, OverflowError):
+            continue
+        key = row["candidate_id"]
+        models.append((row, mol))
+        graphs[key] = Chem.MolToSmiles(mol)
+        if metrics.get("posebusters_passed_all") is True and (not contact or metrics.get(contact) is True):
+            eligible[key] = metrics["pose_engine"]
+    neighbors = defaultdict(set)
+    closest = None
+    for (left, ligand_left), (right, ligand_right) in combinations(models, 2):
+        a, b = left["candidate_id"], right["candidate_id"]
+        if left["metrics"]["pose_engine"] == right["metrics"]["pose_engine"] or graphs[a] != graphs[b]:
+            continue
+        if left["raw_metadata"]["pose_reference_sha256"] != right["raw_metadata"]["pose_reference_sha256"]:
+            continue
+        try:
+            rmsd = float(rdMolAlign.CalcRMS(ligand_left, ligand_right, maxMatches=10000))
+        except RuntimeError:
+            continue
+        if not math.isfinite(rmsd):
+            continue
+        closest = rmsd if closest is None else min(closest, rmsd)
+        if rmsd <= params["rmsd_cutoff"] and a in eligible and b in eligible:
+            neighbors[a].add(b)
+            neighbors[b].add(a)
+    return models, closest, _agreement_groups(eligible, neighbors)
+
+
+def _complete(rows, models, expected, fields):
+    return (len(rows) == len(models) and expected == {r["metrics"]["pose_engine"] for r, _ in models}
+            and len({r["raw_metadata"]["pose_reference_sha256"] for r, _ in models}) == 1
+            and all(isinstance(r["metrics"].get(f), bool) for r, _ in models for f in fields if f))
+
+
+def compare_poses(alpha_rows, beta_rows, params, *, expected_engines=None):
+    """Build one row per compound and preserve unresolved compounds for review."""
+    from . import screening_panel as panel
+
+    contact = panel.REFERENCE_CONTACTS[params.get("reference_contact", panel.REPORTED)]
+    minimum = params["minimum_agreeing_engines"]
     by_isoform = []
-    for rows in (alpha_rows, beta_rows):
+    identities = defaultdict(set)
+    expected = [set(), set()]
+    for index, rows in enumerate((alpha_rows, beta_rows)):
         groups = defaultdict(list)
+        sites = set()
+        if expected_engines:
+            expected[index].update(expected_engines[index])
         for row in rows:
-            compound = row["raw_metadata"].get("compound_id")
-            if compound:
-                groups[compound].append(row)
+            raw, metrics = row["raw_metadata"], row["metrics"]
+            compound = raw.get("compound_id")
+            if not compound:
+                raise ValueError("Every pose in a receptor comparison needs a compound ID.")
+            groups[compound].append(row)
+            if raw.get("ligand_smiles"):
+                identities[compound].add(raw["ligand_smiles"])
+            if engine := metrics.get("pose_engine"):
+                expected[index].add(engine)
+            if site := metrics.get("target_contact_residue"):
+                sites.add((site, metrics.get("target_contact_atom") or ""))
+        if len(sites) > 1:
+            raise ValueError("Use the same contact site for every engine on a given receptor.")
         by_isoform.append(groups)
-    primary, counter = by_isoform
-    for compound in sorted(primary.keys() | counter.keys()):
-        alpha = primary.get(compound, [])
-        beta = counter.get(compound, [])
-        evidence = {}
-        votes = {}
-        for label, rows in (("primary", alpha), ("counter", beta)):
-            models = []
-            for row in rows:
-                metadata, metrics = row["raw_metadata"], row["metrics"]
-                if not metadata.get("pose_geometry") or not metadata.get("pose_reference_sha256"):
-                    continue
-                try:
-                    models.append((row, _rdkit_pose(metadata["pose_geometry"])))
-                except (ValueError, KeyError, TypeError):
-                    continue
-            matches = defaultdict(set)
-            closest = None
-            for (left, ligand_left), (right, ligand_right) in combinations(models, 2):
-                first, second = [r["metrics"].get("pose_engine") for r in (left, right)]
-                if not first or not second or first == second:
-                    continue
-                if left["raw_metadata"]["pose_reference_sha256"] != right["raw_metadata"]["pose_reference_sha256"]:
-                    continue
-                if Chem.MolToSmiles(ligand_left) != Chem.MolToSmiles(ligand_right):
-                    continue
-                try:
-                    rmsd = float(rdMolAlign.CalcRMS(ligand_left, ligand_right, maxMatches=10000))
-                except RuntimeError:
-                    continue
-                closest = rmsd if closest is None else min(closest, rmsd)
-                if rmsd <= params["rmsd_cutoff"]:
-                    matches[left["candidate_id"]].update((first, second))
-                    matches[right["candidate_id"]].update((first, second))
-            evidence[label] = models, closest
-            votes[label] = matches
-        a_models, a_rmsd = evidence["primary"]
-        b_models, b_rmsd = evidence["counter"]
-        a_votes = votes["primary"]
-        qualifying = [(r, m) for r, m in a_models if r["metrics"].get("target_side_chain_hydrogen_bond") is True
-                      and r["metrics"].get("posebusters_passed_all") is True]
-        candidates = qualifying or a_models
-        selected = max(candidates, key=lambda rm: (
+    primary_rows, counter_rows = by_isoform
+    # A wired counter-screen may intentionally have fewer engines than the
+    # reference vote. With saved evidence only, retain the minimum as a guard.
+    counter_coverage = bool(expected_engines and expected_engines[1]) or len(expected[1]) >= minimum
+    for compound in sorted(primary_rows.keys() | counter_rows.keys()):
+        panel._check_identity(compound, identities[compound])
+        alpha = primary_rows.get(compound, [])
+        beta = counter_rows.get(compound, [])
+        a_models, a_rmsd, a_votes = _pose_agreement(alpha, params, contact=contact)
+        b_models, b_rmsd, b_votes = _pose_agreement(beta, params)
+        selected = max(a_models, key=lambda rm: (
             len(a_votes[rm[0]["candidate_id"]]),
-            rm[0]["metrics"].get("pharmit_fraction_matched", -1.),
+            rm[0]["metrics"].get("posebusters_passed_all") is True,
+            rm[0]["metrics"].get("pharmit_fraction_matched") or 0.,
             str(rm[0]["candidate_id"]),
         ), default=(None, None))[0]
         record = {"candidate_id": compound, "source_tool": "ligand_pose_consensus", "stage": "analysis",
@@ -204,21 +324,31 @@ def compare_poses(alpha_rows, beta_rows, params):
         if selected:
             raw = selected["raw_metadata"]
             record["raw_metadata"].update(ligand_smiles=raw.get("ligand_smiles"), worker_structure=raw.get("worker_structure"),
+                                          pose_file_digests=raw.get("pose_file_digests"),
                                           representative_engine=selected["metrics"].get("pose_engine"))
             if a_rmsd is not None:
-                count = len(a_votes[selected["candidate_id"]])
-                metrics["primary_consensus_engine_count"] = count
-                metrics["primary_pose_consensus_pass"] = int(count >= params["minimum_agreeing_engines"])
+                agreeing = a_votes[selected["candidate_id"]]
+                if len(agreeing) >= minimum or _complete(alpha, a_models, expected[0], ("posebusters_passed_all", contact)):
+                    metrics["primary_consensus_engine_count"] = len(agreeing)
+                    metrics["primary_pose_consensus_pass"] = int(len(agreeing) >= minimum)
+                    record["raw_metadata"]["agreeing_engines"] = sorted(agreeing)
             for source, field in (("target_side_chain_hydrogen_bond", "primary_side_chain_hbond"),
+                                  (panel.REFERENCE_CONTACTS[panel.ANGLE], "primary_angle_supported"),
                                   ("posebusters_passed_all", "primary_posebusters_pass")):
                 if isinstance(selected["metrics"].get(source), bool):
                     metrics[field] = int(selected["metrics"][source])
-        beta_measured = [r for r in beta if "target_residue_hydrogen_bond" in r["metrics"]]
-        if beta and len(beta_measured) == len(beta) and len({r["metrics"].get("pose_engine") for r in beta}) >= params["minimum_agreeing_engines"]:
-            metrics["counter_any_residue_hbond"] = int(any(r["metrics"]["target_residue_hydrogen_bond"] for r in beta_measured))
+        metrics["counter_evaluated_engines"] = len({
+            r["metrics"]["pose_engine"] for r, _ in b_models
+            if isinstance(r["metrics"].get("target_residue_hydrogen_bond"), bool)})
+        for source, field in (("target_residue_hydrogen_bond", "counter_any_residue_hbond"),
+                              ("target_residue_proximity_contact", "counter_any_proximity")):
+            if any(r["metrics"].get(source) is True for r, _ in b_models):
+                metrics[field] = 1
+            elif counter_coverage and _complete(beta, b_models, expected[1], (source,)):
+                metrics[field] = 0
         counter = max(b_models, key=lambda rm: (
-            len(votes["counter"][rm[0]["candidate_id"]]),
-            rm[0]["metrics"].get("pharmit_fraction_matched", -1.),
+            len(b_votes[rm[0]["candidate_id"]]),
+            rm[0]["metrics"].get("pharmit_fraction_matched") or 0.,
             str(rm[0]["candidate_id"]),
         ), default=(None, None))[0]
         if counter:

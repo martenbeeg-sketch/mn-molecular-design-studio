@@ -5,6 +5,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 
+from . import screening_recipes, screening_stages
+
 
 @dataclass(frozen=True)
 class Recipe:
@@ -105,6 +107,121 @@ def _gromacs():
 
 
 RECIPES = {
+    "reference_hits": Recipe(
+        "Compare hits with a reference ligand",
+        "Measure contacts on every score-filtered pose. Check the required site and geometry before choosing diverse representatives.",
+        screening_recipes.reference_hits,
+    ),
+    "reference_screen_to_shortlist": Recipe(
+        "Reference interactions to a receptor pair shortlist",
+        "Rank qualifying hits by reference similarity, counter-screen them all and compare four engines on both receptors.",
+        partial(screening_recipes.saved_screen_to_shortlist, reference=True),
+    ),
+    "diverse_poses": Recipe(
+        "Select diverse docking hits",
+        "Choose saved scores and a cutoff, then keep representatives from Tanimoto clusters.",
+        screening_recipes.diverse_poses,
+    ),
+    "hit_selection": Recipe(
+        "Hit selection and interaction analysis",
+        "Start with a docking run. Select hits by score, assess contacts and check geometry. "
+        "Review passing, rejected and unresolved compounds separately.",
+        screening_recipes.hit_selection,
+    ),
+    "library_to_md": Recipe(
+        "Library to MD and trajectory analysis",
+        "Screen a library, compare two targets and rank the passing poses. Run OpenMM on one "
+        "selected reference complex and analyze the trajectory. Review the MD settings before Run.",
+        screening_recipes.library_to_md,
+    ),
+    "prepare_compounds": Recipe(
+        "Prepare a compound library", "Prepare compounds and fingerprints for reuse. Stop before clustering.",
+        partial(screening_recipes.single_tool, "tile_prepare_library", "Prepare library and fingerprints"),
+    ),
+    "reduce_compounds": Recipe(
+        "Cluster a prepared library", "Start with existing fingerprints and select representative centroids.",
+        partial(screening_recipes.single_tool, "tile_library_centroids", "Choose prepared fingerprints"),
+    ),
+    "select_docking_hits": Recipe(
+        "Select hits by score", "Set cutoffs on completed docking runs. Keep the saved poses for review before assessment.",
+        partial(screening_recipes.pose_stage, "scores"),
+    ),
+    "assess_selected_poses": Recipe(
+        "Assess selected docking poses", "Resume from saved hits. Relax poses, run PoseBusters and measure contacts.",
+        partial(screening_recipes.pose_stage, "assess"),
+    ),
+    "filter_pose_measurements": Recipe(
+        "Filter saved interactions", "Choose contact rules for an existing assessment. Start with a geometry check.",
+        partial(screening_recipes.pose_stage, "contacts"),
+    ),
+    "screen_additional_target": Recipe(
+        "Screen another target", "Reuse selected compounds with another receptor and reference ligand. Review every outcome.",
+        screening_recipes.screen_target,
+    ),
+    "screen_shortlist": Recipe(
+        "Screen a saved shortlist", "Use the passing compounds from a completed pipeline on a new target.",
+        partial(screening_recipes.screen_target, saved=True),
+    ),
+    "redock_shortlist": Recipe(
+        "Redock a saved shortlist", "Send the saved passing compounds to four engines on one receptor. "
+        "Keep each engine’s poses available for comparison.",
+        screening_recipes.redock_shortlist,
+    ),
+    "rank_screening_hits": Recipe(
+        "Rank saved compounds", "Choose the ranking measurement, size and optional diversity limits. Defaults to 12 by engine agreement.",
+        partial(screening_recipes.pose_stage, "rank"),
+    ),
+    "prepare_md_complex": Recipe(
+        "Prepare a complex for MD", "Prepare a selected protein–ligand complex and review it before simulation.",
+        partial(screening_recipes.single_tool, "tile_complex_prepare", "Prepare selected complex"),
+    ),
+    "library_to_md_shortlist": Recipe(
+        "Library to MD shortlist",
+        "Prepare a library, screen with Uni-Dock Pro Hybrid, filter contacts and counter-screen. "
+        "Compare four engines on both receptors. Review the shortlist before starting MD.",
+        screening_recipes.library_to_shortlist,
+    ),
+    "hybrid_library_screen": Recipe(
+        "Prepare and screen a library",
+        "Start with compound files. Create fingerprints and centroids, then run a Uni-Dock Pro Hybrid "
+        "active-learning screen. Set the receptor, docking box and retained pose count.",
+        screening_recipes.library_screen,
+    ),
+    "hybrid_counter_screen": Recipe(
+        "Counter-screen saved docking hits",
+        "Choose saved poses, a score cutoff and primary contacts. Check geometry and H-bonds, then use "
+        "Uni-Dock Pro to check geometry and exclude hits with a counter-site H-bond.",
+        screening_recipes.counter_screen,
+    ),
+    "four_engine_redocking": Recipe(
+        "Redock with four engines",
+        "Compare Uni-Dock Pro, RosettaLigand, AlphaFold 3 and Mol-1 on the same receptor, "
+        "reference ligand and compounds. Set the numbering and Pharmit query for each engine.",
+        partial(screening_recipes.redocking, paired=False),
+    ),
+    "target_panel": Recipe(
+        "Compare multiple targets",
+        "Compare three targets with two engines each. Start with the same compounds and review pose evidence "
+        "for each receptor. Edit the criteria on each pose collection.",
+        screening_recipes.target_panel,
+    ),
+    "saved_target_panel": Recipe(
+        "Compare saved engine poses",
+        "Choose existing pose collections for three targets. Compare by compound without rerunning the engines.",
+        partial(screening_recipes.target_panel, start=screening_stages.EVIDENCE),
+    ),
+    "saved_screen_to_shortlist": Recipe(
+        "From docking results to a receptor pair shortlist",
+        "Start with saved Classic or Hybrid scores. Check contacts and geometry, counter-screen hits, "
+        "then redock and cofold with four engines per receptor. Review the shortlist before MD.",
+        screening_recipes.saved_screen_to_shortlist,
+    ),
+    "paired_pose_shortlist": Recipe(
+        "Compare two receptors for MD",
+        "Redock selected compounds with four engines per receptor. Check pose agreement, geometry and "
+        "site contacts. Review missing evidence separately from rejected compounds.",
+        partial(screening_recipes.redocking, paired=True),
+    ),
     "dock_compounds": Recipe(
         "Dock a compound collection",
         "Choose a receptor and compounds from Datasets, then set the RosettaLigand docking box.",
