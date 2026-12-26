@@ -1198,6 +1198,63 @@ def execution_harness(monkeypatch,tmp_path,design_source_factory):
     return g,calls,parents
 
 
+def test_checkpoint_ignores_only_timestamp_and_frozen_manifest_on_idle_polls():
+    batch = {"status": "collecting", "transfers": {}, "attempts": []}
+    output = {"fingerprint": "fixed", "content_manifest": {"pose": "digest"}}
+    state = {"nodes": {"source": {"output": output}, "worker": {"batches": [batch]}}}
+    saved = runner._checkpoint_digest(state)
+    state["updated_at"] = "next poll"
+    assert runner._checkpoint_digest(state) == saved
+    batch["transfers"]["result"] = {"command_id": "pending"}
+    collecting = runner._checkpoint_digest(state)
+    assert collecting != saved
+    batch["attempts"].append({"submission_key": "existing-job"})
+    submitted = runner._checkpoint_digest(state)
+    assert submitted != collecting
+    output["fingerprint"] = "new input"
+    assert runner._checkpoint_digest(state) != submitted
+    assert output["content_manifest"] == {"pose": "digest"}
+
+
+def test_unchanged_worker_polls_do_not_rewrite_the_graph_checkpoint(execution_harness, monkeypatch):
+    g, calls, parents = execution_harness
+    original_submit = runner._submit
+    checkpoints = []
+
+    def submit(request, parent, step, **kwargs):
+        child = original_submit(request, parent, step, **kwargs)
+        if len(calls) == 1:
+            metadata = child / "metadata.json"
+            completed = metadata.read_text()
+            metadata.write_text(json.dumps({"status": "running"}))
+
+            def poll(_seconds):
+                checkpoint = parents[0] / "graph_execution.json"
+                checkpoints.append(checkpoint.read_bytes())
+                if len(checkpoints) == 3:
+                    metadata.write_text(completed)
+                assert len(checkpoints) <= 3
+
+            monkeypatch.setattr(runner, "time", SimpleNamespace(sleep=poll))
+        return child
+
+    writes = []
+    original_write = runner.write_json
+
+    def write(path, data):
+        if path.name == "graph_execution.json":
+            writes.append(len(checkpoints))
+        original_write(path, data)
+
+    monkeypatch.setattr(runner, "_submit", submit)
+    monkeypatch.setattr(runner, "write_json", write)
+    run = runner.run_graph_pipeline(g, "polling", "owner", "project", reuse_completed=False)
+    assert len(checkpoints) == 3
+    assert 1 not in writes and 2 not in writes
+    assert 0 in writes and 3 in writes
+    assert json.loads((run / "graph_execution.json").read_text())["status"] == "completed"
+
+
 def test_execution_reuses_only_unchanged_steps_and_preserves_prior_results(execution_harness):
     g,calls,parents=execution_harness
     p1=runner.run_graph_pipeline(g,"first","owner","project")

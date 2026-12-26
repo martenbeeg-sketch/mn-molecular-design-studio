@@ -157,6 +157,83 @@ def test_real_graph_collection_sizes_and_predictor_matrix(collection_harness, si
     assert all(s[1]["data"]["kind"] not in {"ligandmpnn", "foundry_mpnn"} for s in h.submissions)
 
 
+def test_handoff_is_revalidated_after_file_change_new_key_or_restart(tmp_path, monkeypatch):
+    source = {"candidates_jsonl": str(tmp_path / "candidates.jsonl"),
+              "review_candidates_jsonl": str(tmp_path / "review.jsonl")}
+    for path in source.values():
+        Path(path).write_text("original")
+    calls = []
+
+    def prepare(parent, node_id, inputs):
+        calls.append(node_id)
+        path = parent / "prepared.jsonl"
+        path.write_text(Path(inputs["candidates_jsonl"]).read_text())
+        return {"candidates_jsonl": str(path)}
+
+    monkeypatch.setattr(cs, "chaperone_handoff", prepare)
+    active = {}
+    first = gp._prepare_handoff(active, tmp_path, "assess", "key", source)
+    assert gp._prepare_handoff(active, tmp_path, "assess", "key", source) is first
+    Path(first["candidates_jsonl"]).unlink()
+    gp._prepare_handoff(active, tmp_path, "assess", "key", source)
+    Path(source["review_candidates_jsonl"]).write_text("updated review")
+    gp._prepare_handoff(active, tmp_path, "assess", "key", source)
+    Path(source["candidates_jsonl"]).write_text("changed rows")
+    changed = gp._prepare_handoff(active, tmp_path, "assess", "key", source)
+    assert Path(changed["candidates_jsonl"]).read_text() == "changed rows"
+    gp._prepare_handoff(active, tmp_path, "assess", "new key", source)
+    gp._prepare_handoff({}, tmp_path, "assess", "new key", source)
+    assert calls == ["assess"] * 6
+
+
+def test_batch_polls_reuse_only_their_own_prepared_handoff(collection_harness, monkeypatch):
+    from mn_molecular_design_studio import candidate_execution, chaperone_adapter
+
+    h = collection_harness
+    graph = h.graph(6, 0)
+    monkeypatch.setattr(chaperone_adapter, "worker_configuration", lambda: {
+        "python": "fixture-worker", "source_revision": "fixture",
+    })
+    calls = []
+
+    def roundtrip(rows):
+        returned = copy.deepcopy(rows)
+        for row in returned:
+            row.setdefault("raw_metadata", {})["chaperone_interop"] = {"fixture": True}
+        return returned
+
+    original = cs.chaperone_handoff
+
+    def prepare(parent, node_id, source):
+        calls.append(node_id)
+        return original(parent, node_id, source)
+
+    monkeypatch.setattr(chaperone_adapter, "roundtrip_candidates", roundtrip)
+    monkeypatch.setattr(cs, "chaperone_handoff", prepare)
+    tick = candidate_execution.tick
+    polls = {}
+
+    def delayed(parent, node, current, source, *args, **kwargs):
+        if node["id"].startswith("predictor-"):
+            assert source["chaperone_handoff"]["node"] == node["id"]
+            seen = polls.setdefault(node["id"], [])
+            seen.append(source["candidates_jsonl"])
+            if current.get("batches") and len(seen) <= 4:
+                return None
+        return tick(parent, node, current, source, *args, **kwargs)
+
+    monkeypatch.setattr(candidate_execution, "tick", delayed)
+    run = gp.run_graph_pipeline(graph, "waiting for workers", "owner", "project", reuse_completed=False)
+    state = read_json(run / "graph_execution.json")
+    assert state["status"] == "completed", [step.get("error") for step in state["nodes"].values()]
+    for branch in ("predictor-0", "predictor-1"):
+        assert len(polls[branch]) >= 5
+        assert len(set(polls[branch])) == 1
+        assert calls.count(branch) == 1
+        assert [b["unit_count"] for b in state["nodes"][branch]["batches"]] == [5, 1]
+        assert state["nodes"][branch]["candidate_count"] == 6
+
+
 def test_direct_sequence_design_edge_only_refolds_sequenced_candidates(collection_harness, monkeypatch):
     from mn_molecular_design_studio import chaperone_adapter
 

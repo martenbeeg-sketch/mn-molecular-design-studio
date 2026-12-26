@@ -40,6 +40,51 @@ def _path(value, run_dir=None) -> Path:
     return path
 
 
+def _handoff_files(*sources):
+    """Detect replacement or edits without reading entire collections on every poll."""
+    stamps = []
+    for source in sources:
+        for field in ("candidates_jsonl", "review_candidates_jsonl", "candidate_set_manifest"):
+            if path := source.get(field):
+                stat = Path(path).stat()
+                stamps.append((field, str(path), stat.st_dev, stat.st_ino, stat.st_size,
+                               stat.st_mtime_ns, stat.st_ctime_ns))
+    return stamps
+
+
+def _prepare_handoff(active, parent, node_id, key, source):
+    """Keep the validated input to this running step separate from completed job reuse."""
+    from mn_molecular_design_studio import candidate_sets
+
+    previous = active.get(node_id)
+    if previous and previous[0] == key:
+        _, files, adapted = previous
+        try:
+            if files == _handoff_files(source, adapted):
+                return adapted
+        except FileNotFoundError:
+            # A removed intermediate can be rebuilt from the original collection.
+            pass
+    adapted = candidate_sets.chaperone_handoff(parent, node_id, source)
+    if adapted is not None:
+        active[node_id] = (key, _handoff_files(source, adapted), adapted)
+    return adapted
+
+
+def _checkpoint_digest(state):
+    """Compare progress without serializing every pose path from completed inputs."""
+    progress = {**state, "nodes": {}}
+    progress.pop("updated_at", None)
+    for node_id, step in state["nodes"].items():
+        output = step.get("output") or {}
+        # complete() freezes this file inventory and fingerprints the output.
+        # Keep all mutable batch, transfer and recovery receipts in the comparison.
+        if output.get("fingerprint") and output.get("content_manifest"):
+            step = {**step, "output": {k: v for k, v in output.items() if k != "content_manifest"}}
+        progress["nodes"][node_id] = step
+    return hashlib.sha256(json.dumps(progress, separators=(",", ":")).encode()).digest()
+
+
 def _absolute_candidates(source: dict) -> list[dict]:
     from mn_molecular_design_studio.engine.workflow_engine.core.candidates import read_candidates
     from mn_molecular_design_studio.cofolding_results import enrich_candidate, uses_refold_evidence
@@ -1611,14 +1656,25 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
     cancelled = [False]
     runtime_identities = {}
     handoff_sources = {}
+    # Process-local only. Recovery must revalidate inputs before resuming frozen batches.
+    active_handoffs = {}
     old_handler = signal.getsignal(signal.SIGTERM)
     signal.signal(signal.SIGTERM, lambda *_: cancelled.__setitem__(0, True))
+    checkpoint = parent / "graph_execution.json"
+    saved_progress = None
+
     def persist():
+        nonlocal saved_progress
         if shared_ledger:
             state["shared_campaign"] = shared_ledger.summary()
         if run_groups:
             state["target_groups"] = grouped_dataset_inputs.group_results(run_groups, node_states, result_node_ids)
-        state["updated_at"] = utc_now(); write_json(parent / "graph_execution.json", state)
+        digest = _checkpoint_digest(state)
+        if digest == saved_progress and checkpoint.is_file():
+            return
+        state["updated_at"] = utc_now()
+        write_json(checkpoint, state)
+        saved_progress = digest
     result_node_ids = {node_id for node_id, node in nodes.items() if node["data"]["kind"] == "results"}
     group_by_node = {node_id: group for group in run_groups for node_id in group["nodes"]}
     interface_overrides = {node_id: values for node_id, node in nodes.items()
@@ -1694,6 +1750,7 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
             from mn_molecular_design_studio.complex_analysis_handoff import inherit_review
             output = inherit_review(parent, node_id, output, source_parents[0])
         handoff_sources.pop(node_id, None)
+        active_handoffs.pop(node_id, None)
         from mn_molecular_design_studio.candidate_execution import inherit_partial_pool
         pool = inherit_partial_pool(output, source_parents,
                                     missing_branches=node_states.get(node_id, {}).get('missing_branches', []))
@@ -2456,9 +2513,10 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         current["execution_specification"] = key_params
                     key = fingerprint(kind, key_params, [o["fingerprint"] for o in upstream])
                     if chaperone_handoff_enabled:
-                        cached_handoff = read_json(cache_root / f"{key}.json").get("output") if reuse_completed else None
+                        cached_handoff = (read_json(cache_root / f"{key}.json").get("output")
+                                          if reuse_completed and not current.get("batches") else None)
                         if not (cached_handoff and _cache_valid(cached_handoff)):
-                            adapted_source = candidate_sets.chaperone_handoff(parent, node_id, source)
+                            adapted_source = _prepare_handoff(active_handoffs, parent, node_id, key, source)
                             if adapted_source is not None:
                                 workflow_inputs = source.get("workflow_inputs", {})
                                 if "candidates" in workflow_inputs:
