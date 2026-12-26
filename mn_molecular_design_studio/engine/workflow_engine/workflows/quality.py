@@ -43,7 +43,7 @@ def protocol_revision():
     source_root = module.parents[2]
     runtime_files.extend((_INTERACTION_SCRIPT, _PLIP_REPORT_SCRIPT, *_POSE_ASSESSMENT_SCRIPTS, module / "pharmit_pose.py", module / "rosetta_fastrelax.py",
                           source_root / "target_residue_numbering.py", source_root / "ligand_pose_contacts.py",
-                          source_root / "docked_pose_shortlist.py"))
+                          source_root / "docked_pose_shortlist.py", source_root / "interaction_profile.py"))
     digest = hashlib.sha256()
     for path in runtime_files:
         digest.update(path.name.encode())
@@ -281,13 +281,14 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
                 prepare(item, candidate, run, ligand_selection=candidate_ligand_selection, **preparation_options)
                 item["structure_digest"] = _digest(candidate["complex_pdb"])
                 item["target_key"] = _digest(candidate["target_pdb"])
-                if tool == "pharmit_pose_match" and raw.get("shortlist_frame_receptor_pdb"):
+                if tool in {"pharmit_pose_match", "native_ligand_interactions"} and raw.get("shortlist_frame_receptor_pdb"):
                     from .rosetta_fastrelax import same_backbone_frame
 
                     anchor = _resolve_path(source_run_dir, raw["shortlist_frame_receptor_pdb"])
                     actual = run / "artifacts/input" / item["id"] / "receptor.pdb"
                     if anchor and anchor.is_file() and same_backbone_frame(anchor, actual):
-                        item["verified_pose_frame_receptor_sha256"] = _aligned_reference_sha256 or _digest(anchor)
+                        item["verified_pose_frame_receptor_sha256"] = (
+                            _aligned_reference_sha256 if tool == "pharmit_pose_match" else None) or _digest(anchor)
                 if tool == "pharmit_pose_match":
                     candidate.update(source_coordinates)
                     candidate["binder_chains"] = item["binder_chains"]
@@ -417,12 +418,19 @@ def run_quality(source_run_dir, candidates_jsonl, *, tool, settings, cpu_cores=4
             boolean_fields=("posebusters_passed_all", "pharmit_all_features_matched"))
         outcomes.append(outcome)
         measured.update(qc_status=result["status"], qc_error=outcome["error"], analysis_status=outcome["status"])
+        if tool == "native_ligand_interactions":
+            from mn_molecular_design_studio.interaction_profile import PROFILE, capture
+
+            source["raw_metadata"].pop(PROFILE, None)
+            if outcome["status"] == "measured":
+                capture(run, item, source["raw_metadata"], numbering=numbering)
         source.update(candidate_id=item["candidate_id"] + "_" + tool, source_tool=tool, tool=tool, stage="analysis", metrics=measured,
                       parents=[item["candidate_id"]])
         source["raw_metadata"].update(analysis_parameters=settings, image_digest=image_digest, measurement_status=outcome,
                                       clustering_run_id=str(run) if profile.get("cohort") else "",
                                       structure_digest=item.get("structure_digest", ""), target_structure_digest=item["target_key"])
         if tool == "rosetta_fastrelax" and outcome["status"] == "measured":
+            source["raw_metadata"].pop("native_interaction_profile", None)
             source.update(complex_pdb=str(ligand), target_pdb=str(receptor), binder_pdb=None)
             source["raw_metadata"].update(refined_complex_pdb=str(complex_path),
                 structure_digest=_digest(complex_path), target_structure_digest=_digest(receptor),
@@ -778,6 +786,8 @@ def run_docked_pose_assess(
                 "shortlist_docking_protocol", "docking_pose_locator", "compound_id", "compound_name", "ligand_smiles") if key in input_meta}
         if assessed is not None:
             evidence = assessed["raw_metadata"]
+            if "native_interaction_profile" in evidence:
+                info["native_interaction_profile"] = evidence["native_interaction_profile"]
             info["shortlist_analysis"] = {tool: scalars(values) for tool, values in evidence["shortlist_analysis"].items()}
             artifact = resolve_stored_path(evidence.get("refined_complex_pdb"), run_dir=fastrelax, must_exist=True)
             if artifact is not None and artifact.is_relative_to(run):

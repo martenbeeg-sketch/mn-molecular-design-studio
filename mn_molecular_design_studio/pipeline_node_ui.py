@@ -2064,6 +2064,14 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                     ready = False
             field = next(field for field in spec["fields"] if field["name"] == "shortlist_limit")
             values["shortlist_limit"] = _render_field(field, values, key)
+        elif kind == "interaction_reference":
+            from .interaction_profile_ui import render
+
+            ready = render(values, owner_id, project_id, key) and ready
+        elif kind == "interaction_similarity":
+            from .interaction_profile_ui import explain
+
+            explain()
         elif kind == "docked_pose_source":
             from mn_molecular_design_studio.docked_pose_shortlist_ui import render
 
@@ -2885,6 +2893,19 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 with st.container(border=True):
                     columns = st.columns(2)
                     for index, field in enumerate(primary):
+                        if kind == "tanimoto_diversity" and field["name"] == "ranking_metric":
+                            from .pipeline_graph import filter_metric_options
+
+                            choices = {"": "Keep input order"}
+                            choices.update({m["field"]: m["label"] for m in filter_metric_options(graph, node["id"])
+                                            if not m["field"].startswith("evidence/")})
+                            current = values["ranking_metric"]
+                            choices.setdefault(current, current)
+                            values["ranking_metric"] = columns[index % 2].selectbox(
+                                "Rank before clustering", list(choices), index=list(choices).index(current),
+                                format_func=lambda value: choices.get(value, value), accept_new_options=True,
+                                key=key + "-ranking_metric") or ""
+                            continue
                         if kind == "ligand_pose_consensus" and field["name"] == "reference_contact":
                             from .screening_panel import PANEL
 
@@ -2896,6 +2917,10 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                         st.caption("Each vote needs a distinct engine, matching chemistry and a PoseBusters pass. "
                                    "Every pair of votes must be within the RMSD limit in the same receptor frame. "
                                    "A missing measurement cannot rule out a contact.")
+                    if kind == "tanimoto_diversity":
+                        maximum = values["members_per_cluster"] * values["cluster_limit"]
+                        st.caption(f"Up to {maximum:,} representatives across all batches. A lower similarity threshold "
+                                   "groups more compounds together. Other compounds remain available for review.")
             if kind == "rfdiffusion_beta_pairing":
                 with st.container(border=True):
                     values.update(render_backbone_sampling(values, key=key))

@@ -30,8 +30,8 @@ def required_contact_inputs(graph):
             source = edge["source"]
             if nodes[source]["data"]["kind"] == kind and nodes[source]["data"].get("enabled", True):
                 yield source
-            elif nodes[source]["data"]["kind"] == "tanimoto_diversity":
-                yield from parents(source, kind, seen=seen | {key})
+            elif nodes[source]["data"]["kind"] in {"tanimoto_diversity", "interaction_similarity"}:
+                yield from parents(source, kind, port="in", seen=seen | {key})
 
     required = set()
     for key, node in nodes.items():

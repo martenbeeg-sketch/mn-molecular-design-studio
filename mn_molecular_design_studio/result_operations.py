@@ -48,6 +48,8 @@ INLINE = {
     "candidate_rank": _inline("Ranked candidates", "candidates scores"),
     "campaign_stop": _inline("Stopping decision", "report"),
     "tanimoto_diversity": _inline("Diverse compounds", "candidates poses scores"),
+    "interaction_reference": _inline("Reference interaction profile", "report"),
+    "interaction_similarity": _inline("Reference interaction comparison", "candidates poses scores"),
     "compound_set_export": _inline("Selected compounds", "compounds"),
     "ligand_pose_collection": _inline("Pose evidence", "candidates poses scores report"),
     "ligand_pose_consensus": _inline("Pose comparison", "candidates poses scores report"),

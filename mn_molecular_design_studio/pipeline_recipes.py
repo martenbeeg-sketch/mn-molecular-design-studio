@@ -107,6 +107,16 @@ def _gromacs():
 
 
 RECIPES = {
+    "reference_hits": Recipe(
+        "Compare hits with a reference ligand",
+        "Measure contacts on every score-filtered pose. Check the required site and geometry before choosing diverse representatives.",
+        screening_recipes.reference_hits,
+    ),
+    "reference_screen_to_shortlist": Recipe(
+        "Reference interactions to a receptor pair shortlist",
+        "Rank qualifying hits by reference similarity, counter-screen them all and compare four engines on both receptors.",
+        partial(screening_recipes.saved_screen_to_shortlist, reference=True),
+    ),
     "diverse_poses": Recipe(
         "Select diverse docking hits",
         "Choose saved scores and a cutoff, then keep representatives from Tanimoto clusters.",

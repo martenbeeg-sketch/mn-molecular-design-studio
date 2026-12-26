@@ -169,6 +169,7 @@ def _input_action(data, default="Configure input"):
         "md_source": "Choose MD results", "run_source": "Choose results",
         "molecule_source": "Choose proteins", "ligand_sdf_input": "Choose ligand",
         "docked_pose_source": "Set pose filters", "active_target": "Choose receptor",
+        "interaction_reference": "Choose reference",
         "tile_prepare_library": "Choose library files", "tile_library_centroids": "Set up centroids",
     }.get(kind, default)
 
@@ -269,6 +270,9 @@ def _setup_inputs(prefix, graph, review, rows, open_editor, owner_id, project_id
             selected = row.selection if row else None
             detail = " ".join(step.get("issues", [])) or screen.get(key)
             consumers = consumer_kinds(graph, key)
+            if data["kind"] == "interaction_reference" and not detail:
+                params = data["params"]
+                detail = f'Native interactions · {params["analysis_run"]} · {params["analysis_item"]}'
             if data["kind"] == "docked_pose_source" and data["params"].get("source_step") and not detail:
                 params = data["params"]
                 detail = f'{params["pose_input"]} · {params["source_job"]} · {params["source_step"]}'

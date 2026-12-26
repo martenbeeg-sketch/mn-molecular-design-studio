@@ -46,6 +46,8 @@ def prepared(tmp_path, monkeypatch):
                 params["workflow_parameters"].update(library_id="demo", feature_manifest="fingerprints.json")
             if kind.startswith("tile_docking_"):
                 params["workflow_parameters"].update(center_x=1., center_y=2., center_z=3.)
+            if kind == "interaction_reference":
+                params.update(analysis_run="test-report", analysis_item="item_000000", profile_digest="a" * 64)
             if kind == "docked_pose_source":
                 params["target_contacts"] = [dict(residue="A:10:SER", interaction="hydrogen_bond")]
                 if params["pose_input"] != "Docking scores":
@@ -210,7 +212,7 @@ def test_student_can_preview_and_fork_recipes_without_publishing(api_data):
 
 
 @pytest.mark.parametrize("key", ["library_to_md_shortlist", "paired_pose_shortlist", "hybrid_counter_screen",
-                                "saved_screen_to_shortlist",
+                                "saved_screen_to_shortlist", "reference_hits", "reference_screen_to_shortlist",
                                 "target_panel", "library_to_md", "library_to_md_empty"])
 def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monkeypatch):
     """Run the actual scheduler graph and filters with synthetic worker responses."""
@@ -223,6 +225,14 @@ def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monke
 
     md = key in {"library_to_md", "library_to_md_empty"}
     graph = prepared("library_to_md" if md else key)
+    if key in {"reference_hits", "reference_screen_to_shortlist"}:
+        from mn_molecular_design_studio import interaction_profile
+
+        model = dict(version=1, numbering="author", sha256="d"*64, types=["hydrogen_bond"],
+                     contacts=["A:10:SER"], interactions=[["A:10:SER", "SC", "hydrogen_bond"]])
+        receipt = {"run": "test-report", "item": "item_000000", "digest": "a"*64, "profile": model}
+        monkeypatch.setattr(interaction_profile, "reference", lambda *args: receipt)
+        graph["edges"].reverse()
     if key == "saved_screen_to_shortlist":
         from mn_molecular_design_studio.pipeline_blocks import insert_block
         wire = next(e for e in graph["edges"] if e["source"] == "hits")
@@ -294,7 +304,7 @@ def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monke
                        "target_side_chain_angle_supported_hydrogen_bond": True}
             if counter:
                 metrics["target_residue_hydrogen_bond"] = None if compound == "unknown" else compound == "no"
-                if key in {"library_to_md_shortlist", "saved_screen_to_shortlist"}:
+                if key in {"library_to_md_shortlist", "saved_screen_to_shortlist", "reference_screen_to_shortlist"}:
                     metrics["target_hydrogen_bond_regions"] = 0
                 elif compound != "unknown":
                     metrics["target_hydrogen_bond_regions"] = int(compound == "no")
@@ -360,7 +370,7 @@ def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monke
         if key == "saved_screen_to_shortlist" and node["id"] in {
                 "counter-screen", "primary-unidock_pro", "counter-unidock_pro"}:
             assert workflow["docking_mode"] == ("hybrid" if node["id"] == "counter-unidock_pro" else "classic")
-        if key in {"library_to_md_shortlist", "saved_screen_to_shortlist"} and workflow:
+        if key in {"library_to_md_shortlist", "saved_screen_to_shortlist", "reference_screen_to_shortlist"} and workflow:
             path = source["workflow_inputs"]["compounds"]["tile_artifact"]["path"]
             assert {row["compound_id"] for row in load_compound_set(Path(path))["compounds"]} == {"yes", "no", "unknown"}
         if node["data"]["kind"] == "tile_pose_redocking":
@@ -370,6 +380,12 @@ def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monke
         if key == "saved_screen_to_shortlist" and node["id"] == "assess":
             for row, smiles in zip(rows, ["CCO", "CCN", "C"], strict=True):
                 row["raw_metadata"]["ligand_smiles"] = smiles
+        if key in {"reference_hits", "reference_screen_to_shortlist"} and node["id"] == "assess":
+            for row, smiles in zip(rows, ["CCO", "CCN", "C"], strict=True):
+                row["raw_metadata"].update(ligand_smiles=smiles, native_interaction_profile=model)
+            if key == "reference_hits":
+                rows[1]["metrics"]["shortlist_target_direct_hbond_residues"] = 0
+                rows[2]["raw_metadata"].pop("native_interaction_profile")
         if md and node["id"].startswith("receptor-1-"):
             current["batches"] = [{"job_run_dir": str(redock), "status": "completed"}]
             for row in rows:
@@ -389,7 +405,22 @@ def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monke
     assert state["status"] == "completed", [step.get("error") for step in state["nodes"].values() if step.get("error")]
     rows = runner.read_json(run / "result.json")["outputs"]["candidates"]
     pairs = [(r["raw_metadata"]["pipeline_result_node"], r["raw_metadata"]["compound_id"]) for r in rows]
-    if key != "hybrid_counter_screen":
+    if key in {"reference_hits", "reference_screen_to_shortlist"}:
+        import csv
+
+        with (run / "artifacts/pipeline_nodes/similarity/artifacts/reference_interactions.csv").open() as stream:
+            scores = {r["compound_id"]: r for r in csv.DictReader(stream)}
+        assert scores["yes"]["reference_interaction_similarity"] == "1.0"
+        assert set(scores) == {"yes", "no", "unknown"}
+        if key == "reference_hits":
+            assert scores["unknown"]["reference_interaction_similarity"] == ""
+            assert "No native" in scores["unknown"]["issue"]
+    if key == "reference_hits":
+        assert sorted(pairs) == [("out", "yes"), ("rejected", "no"), ("unresolved", "unknown")]
+        winner = next(r for r in rows if r["raw_metadata"]["compound_id"] == "yes")
+        assert winner["metrics"]["reference_interaction_similarity"] == 1
+        assert winner["raw_metadata"]["interaction_comparison"]["run"] == "test-report"
+    elif key != "hybrid_counter_screen":
         assert sorted(pairs) == [("fail", "no"), ("out", "yes"), ("unresolved", "unknown")]
         if md:
             if key == "library_to_md_empty":

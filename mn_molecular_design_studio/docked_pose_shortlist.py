@@ -408,6 +408,10 @@ def rank(analysis_rows, limit, contact_method="native_ligand_interactions"):
             status = "unresolved"
         metrics["shortlist_status"] = status
         merged["raw_metadata"] = {**anchor["raw_metadata"], "shortlist_analysis": measurements}
+        merged["raw_metadata"].pop("native_interaction_profile", None)
+        native = branch.get("native_ligand_interactions", {}).get("raw_metadata", {})
+        if "native_interaction_profile" in native:
+            merged["raw_metadata"]["native_interaction_profile"] = native["native_interaction_profile"]
         ranking.append(merged)
     return rank_evidence(ranking, limit)
 

@@ -455,6 +455,52 @@ screen a library**. Inspect the score distribution in **My Results** before
 using **Counter-screen saved docking hits**. To assess saved poses without a
 second receptor, use **Docked poses to MD shortlist**.
 
+**Compare poses with a reference ligand**
+
+Choose **Small molecules → Start at a stage**. Both templates use the same
+reference input and comparison step. Choose the starting point that matches
+the decision you want to make.
+
+- **Filter interactions → Compare hits with a reference ligand** ends with
+  representative selection. It ranks eligible poses by interaction similarity
+  and breaks ties by lower Rosetta interface energy. Tanimoto starts at 0.60
+  with one representative per cluster and up to 25 clusters. Adjust both
+  limits before Run. Other qualifying compounds, failed checks and missing
+  evidence have separate Results outputs.
+- **Compare target and engine results → Reference interactions to a receptor
+  pair shortlist** sends every qualifying compound to the counter-screen
+  by default. Change the ranking or set a limit in the filter if needed.
+  The subsequent redocking and cofolding steps use their own receptor inputs.
+
+1. Open **Choose reference interactions**. Select a saved **Native Ligand
+   Interactions** analysis and one completed pose. For a Dataset analysis,
+   link its Dataset to the project. Review the contacts and hydrogen bonds,
+   then save the step. The pipeline checks the selected report again at Run.
+   You can connect this input to several comparisons.
+2. Select the docking run and score cutoff. Set the required site in
+   **Interaction tools and contact rules**. A contact rule can require a
+   bond that the reference ligand itself does not make.
+3. **Compare each pose to the reference** measures all assessed poses before
+   any chemical diversity selection. Contact coverage is the fraction of
+   reference contact residues touched. Interaction similarity is the number
+   of shared typed interactions divided by the number in either pose.
+   Each distinct combination of residue, backbone or side chain, and
+   interaction type counts once. Hydrogen-bond recovery uses reference
+   hydrogen bonds as its denominator and stays blank when there are none.
+   Pharmit feature matching is a separate optional measurement.
+4. Set thresholds in **Require H-bond and valid geometry**. The starters
+   require a direct hydrogen bond at a selected site, zero failed PoseBusters
+   checks and a measured similarity for ranking. They impose no minimum
+   similarity. Fractions use the range 0 to 1. The comparison step saves
+   `reference_interactions.csv` with the original measurements and missing
+   interactions for each pose.
+
+Comparisons need a shared author numbering map or the same verified receptor
+and residue numbering. New native assessments carry their contact profile
+with the results. For older saved measurements Studio can recover verified
+reports on the local workstation. A missing or incompatible profile leaves
+the score blank for review.
+
 **Reuse a receptor pair workflow**
 
 In **Small molecules**, choose **Start at a stage → Compare target and engine

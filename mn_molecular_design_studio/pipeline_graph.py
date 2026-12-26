@@ -3264,6 +3264,12 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
             match = re.fullmatch(r"(\d+)(?:-(\d+))?", length)
             if not match or not 1 <= int(match[1]) <= int(match[2] or match[1]) <= 10000:
                 raise ValueError("Binder length must be a positive length or range, such as 74 or 60-100.")
+        if require_inputs and kind == "interaction_reference":
+            selection = node["data"]["params"]
+            if not (re.fullmatch(r"[a-zA-Z0-9_-]+", selection["analysis_run"])
+                    and re.fullmatch(r"item_[0-9]+", selection["analysis_item"])
+                    and re.fullmatch(r"[a-f0-9]{64}", selection["profile_digest"])):
+                raise PipelineInputError(node_id, "Choose an analyzed ligand pose for the interaction reference.")
         if kind == "docked_pose_source":
             from mn_molecular_design_studio.docked_pose_shortlist import check_selection, normalize_contact_rules
 
@@ -3722,6 +3728,7 @@ _TEMPLATE_INPUT_FIELDS = {
     "target_protein_sequences", "target_sequence", "target_source_molecule_id", "target_source_structure_id",
     "topology_relative_path", "worker_nodes", "gpu_selection", "ssh_user", "deadline_at",
     "gpu_device", "workstation_selection", "option_id", "project_id", "job_id", "run_id", "source_job", "source_step",
+    "analysis_run", "analysis_item", "profile_digest",
     "dataset_id", "molecule_id", "structure_id", "sequence", "smiles",
     "chain", "chains", "chain_ids", "hotspots", "coldspots", "fixed_residues", "designed_residues",
     "fixed_sequence_positions", "non_binding_residues", "motif_residues", "bias_aa_per_residue",
@@ -4006,6 +4013,21 @@ NODE_CATALOG["docked_pose_source"]["inputs"] = [
 NODE_CATALOG["docked_pose_source"]["outputs"].append(
     {"id": "pose_evidence", "label": "Saved engine poses", "type": "ligand_pose_evidence"})
 
+NODE_CATALOG["interaction_reference"] = _spec(
+    "interaction_reference", "Reference interaction profile", "Input",
+    "Choose a saved Native Ligand Interactions pose. Reuse its measured contacts across comparisons.",
+    output="interaction_profile", formats=(), fields=[
+        field("analysis_run", "Interaction analysis", "", kind="text"),
+        field("analysis_item", "Analyzed pose", "", kind="text"),
+        field("profile_digest", "Verified profile", "", kind="text")])
+NODE_CATALOG["interaction_reference"]["outputs"][0]["label"] = "Reference contacts"
+NODE_CATALOG["interaction_similarity"] = _spec(
+    "interaction_similarity", "Compare ligand interactions", "Analysis",
+    "Compare each analyzed pose with the connected reference by residue, backbone or side chain and interaction type.",
+    accepts=["prediction", "candidates"], output="candidates", formats=())
+NODE_CATALOG["interaction_similarity"]["inputs"].append(
+    {"id": "reference", "label": "Reference contacts", "accepts": ["interaction_profile"]})
+
 NODE_CATALOG["tanimoto_diversity"] = _spec(
     "tanimoto_diversity", "Tanimoto diversity", "Collection",
     "Keep representatives from each chemical cluster. Uses feature Morgan fingerprints (radius 2, "
@@ -4015,6 +4037,8 @@ NODE_CATALOG["tanimoto_diversity"] = _spec(
         field("cluster_limit", "Maximum clusters", 25, minimum=1, maximum=1000, section="basic"),
         field("members_per_cluster", "Compounds per cluster", 3, minimum=1, maximum=1000, section="basic"),
         field("ranking_metric", "Rank by measurement (optional)", "", kind="text", section="basic"),
+        field("energy_tiebreak", "Break ties by lower Rosetta interface energy", False, kind="boolean", section="basic",
+              help="Use only with comparable FastRelax scores. Missing energies rank last within a tie."),
         field("higher_is_better", "Higher scores first", False, kind="boolean", section="basic"),
     ])
 NODE_CATALOG["tanimoto_diversity"]["outputs"] = [
@@ -4151,6 +4175,11 @@ NODE_CATALOG["results"]["inputs"][0]["accepts"].extend(
 def _declared_output_metrics(kind: str, spec: dict | None = None) -> list[dict]:
     """Return metric declarations from the registry or shared output vocabulary."""
     spec = spec or NODE_CATALOG[kind]
+    if kind == "interaction_similarity":
+        from .interaction_profile import METRICS
+
+        return [dict(field=field, label=label, unit=unit, method="Reference interactions")
+                for field, label, unit in METRICS]
     explicit = spec.get("output_metrics")
     if explicit is not None:
         return copy.deepcopy(list(explicit))
@@ -4161,6 +4190,13 @@ def _declared_output_metrics(kind: str, spec: dict | None = None) -> list[dict]:
             metrics = list(measure_capabilities(spec["engine_profile"]))
     except (ImportError, KeyError, TypeError, ValueError):
         metrics = []
+    if kind == "docked_pose_assess":
+        metrics.extend([
+            dict(field="shortlist_target_direct_hbond_residues", label="Selected residues with a direct H-bond",
+                 unit="count", method="Contact rules"),
+            dict(field="posebusters_failed_test_count", label="Failed PoseBusters checks",
+                 unit="count", method="PoseBusters"),
+        ])
     if kind in {"tile_hybrid_pose_assessment", "tile_pose_redocking", "docked_pose_assess"}:
         metrics.append({"field": "target_hydrogen_bond_regions", "label": "Residue regions with a direct hydrogen bond",
                         "unit": "count", "method": "Native ligand interactions"})

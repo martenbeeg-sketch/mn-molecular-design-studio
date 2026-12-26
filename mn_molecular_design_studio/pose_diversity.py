@@ -31,8 +31,13 @@ def select(rows, params):
             fingerprint = generator.GetFingerprint(molecule)
         candidates.append((value, row, compound, fingerprint))
     if field:
-        candidates.sort(key=lambda item: (item[0] is None,
-                        -(item[0] or 0) if params["higher_is_better"] else (item[0] or 0)))
+        def rank_key(item):
+            value, row, _, _ = item
+            energy = score(row["metrics"].get("rosetta_ligand_interface_reu")) if params.get("energy_tiebreak") else None
+            return (value is None, -(value or 0) if params["higher_is_better"] else (value or 0),
+                    energy is None, energy or 0.)
+
+        candidates.sort(key=rank_key)
     leaders, names = [], []
     counts = Counter()
     seen = set()

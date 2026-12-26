@@ -1772,6 +1772,18 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
         persist()
     try:
         update_status(parent, "running", campaign_name=pipeline_name, current_phase="Scheduling pipeline steps")
+        # Check access and freeze the selected analysis before any new engine job starts.
+        references_by_node = {}
+        reference_user = None
+        for key in plan["order"]:
+            data = nodes[key]["data"]
+            if data["kind"] == "interaction_reference" and data.get("enabled", True):
+                from mn_molecular_design_studio.cluster.candidate_batches import actor
+                from mn_molecular_design_studio.interaction_profile import reference
+
+                reference_user = actor(owner_id, project_id, allow_development=bool(
+                    read_json(parent / "metadata.json").get("studio_development_mode")))
+                references_by_node[key] = reference(data["params"], reference_user, project_id)
         while len(outputs) < len(plan["order"]):
             if cancelled[0] or read_json(parent / "metadata.json").get("status") == "cancelled":
                 cancel_graph_children(parent)
@@ -1977,6 +1989,30 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         output = _local_source(parent, node_id, rows, target)
                         write_json(Path(output["run_dir"]) / "docking_selection.json", summary)
                         complete(node_id, output, fingerprint(kind, params, [])); progressed = True; continue
+                    if kind == "interaction_reference":
+                        receipt = references_by_node[node_id]
+                        directory = parent / "artifacts/pipeline_nodes" / node_id
+                        directory.mkdir(parents=True, exist_ok=True)
+                        write_json(directory / "reference.json", receipt)
+                        complete(node_id, {"interaction_reference": receipt, "run_dir": str(directory)},
+                                 fingerprint(kind, params, [receipt["digest"]]))
+                        progressed = True
+                        continue
+                    if kind == "interaction_similarity":
+                        from mn_molecular_design_studio.interaction_profile import compare, restore_profiles, write_report
+
+                        by_port = {edge["targetHandle"]: item for edge, item in zip(input_edges, upstream, strict=True)}
+                        poses = by_port["in"]
+                        receipt = by_port["reference"]["interaction_reference"]
+                        candidates = _absolute_candidates(poses)
+                        if reference_user and any(row["raw_metadata"].get("screening_input") for row in candidates):
+                            restore_profiles(candidates, reference_user, project_id)
+                        rows = list(compare(candidates, receipt))
+                        output = _local_source(parent, node_id, rows, poses.get("target"))
+                        write_report(Path(output["run_dir"]) / "artifacts/reference_interactions.csv", rows)
+                        complete(node_id, output, fingerprint(kind, params, [poses["fingerprint"], receipt["digest"]]))
+                        progressed = True
+                        continue
                     if kind == "tanimoto_diversity":
                         from mn_molecular_design_studio.pose_diversity import select
 

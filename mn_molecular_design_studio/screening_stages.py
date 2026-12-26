@@ -57,10 +57,10 @@ def stages(reference, user, project_id, mode):
             # downstream Results may include rejected and unresolved rows.
             compatible = kind in {"filter", "tanimoto_diversity"}
         elif mode == MEASUREMENTS:
-            compatible = kind == "ligand_pose_consensus" or (kind == "results" and any(
+            compatible = kind in {"ligand_pose_consensus", "interaction_similarity", "docked_pose_assess"} or (kind == "results" and any(
                 p["kind"] in {"docked_pose_assess", "docked_pose_rank", "tile_pose_redocking",
                               "tile_hybrid_pose_assessment", "ligand_pose_consensus", "compound_set_export",
-                              "docked_pose_source", "filter", "tanimoto_diversity"} for p in parents))
+                              "docked_pose_source", "filter", "tanimoto_diversity", "interaction_similarity"} for p in parents))
         else:
             raise ValueError("Choose a supported saved screening output.")
         if not compatible:

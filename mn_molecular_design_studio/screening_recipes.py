@@ -84,7 +84,7 @@ class _Screen:
         self.wire(side + "-ligand", key, "reference_ligand")
         self.wire(compounds, key, "compounds")
 
-    def selection(self, screen=None):
+    def selection(self, screen=None, *, reference=False, review=False):
         self.step("poses", "docked_pose_source", "Set score cutoff and primary contacts", 2.5, 0,
                   pose_limit_per_run=0, connected_score_threshold=None, run_plip=False, run_pandamap=False)
         if screen:
@@ -92,13 +92,31 @@ class _Screen:
         self.step("assess", "docked_pose_assess", "Relax poses and check interactions", 2.5, 1,
                   batch=500, run_plip=False, run_pandamap=False)
         self.wire("poses", "assess")
-        self.step("hits", "filter", "Require H-bond and valid geometry", 2.5, 2,
+        comparison = {}
+        if reference:
+            self.step("reference", "interaction_reference", "Choose reference interactions", 3.5, 1)
+            self.step("similarity", "interaction_similarity", "Compare each pose to the reference", 2.5, 2)
+            self.wire("assess", "similarity")
+            self.wire("reference", "similarity", "reference")
+            comparison = dict(ranking_metric="reference_interaction_similarity", higher_is_better=True)
+        row = 3 if reference else 2
+        self.step("hits", "filter", "Require H-bond and valid geometry", 2.5, row, **comparison,
                   rules=[dict(field="shortlist_target_direct_hbond_residues", operator=">=", value=1),
                          dict(field="posebusters_failed_test_count", operator="<=", value=0)])
-        self.wire("assess", "hits")
-        self.step("primary-set", "compound_set_export", "Collect primary hits", 2.5, 3)
+        self.wire("similarity" if reference else "assess", "hits")
+        if review:
+            self.step("diversity", "tanimoto_diversity", "Choose diverse representatives", 2.5, row + 1,
+                      ranking_metric="reference_interaction_similarity", higher_is_better=True,
+                      energy_tiebreak=True, members_per_cluster=1)
+            self.wire("hits", "diversity")
+            self.outputs("diversity", "Cluster representatives", 2.5, row + 2, "Other qualifying compounds")
+            self.wire("hits", "unresolved", outlet="unresolved")
+            self.step("rejected", "results", "Failed contact or geometry", 4.5, row + 2)
+            self.wire("hits", "rejected", outlet="fail")
+            return
+        self.step("primary-set", "compound_set_export", "Collect primary hits", 2.5, row + 1)
         self.wire("hits", "primary-set")
-        self.group("Select primary hits", 4)
+        self.group("Select primary hits", row + 2)
 
         self.receptor("counter", 4.5, 0)
         self.step("counter-screen", "tile_hybrid_pose_assessment", "Counter-screen and assess", 4, 1, batch=500)
@@ -311,9 +329,15 @@ def redocking(*, paired):
     return draft.graph
 
 
-def saved_screen_to_shortlist():
+def reference_hits():
     draft = _Screen()
-    draft.selection()
+    draft.selection(reference=True, review=True)
+    return draft.graph
+
+
+def saved_screen_to_shortlist(*, reference=False):
+    draft = _Screen()
+    draft.selection(reference=reference)
     draft.compare(selected=True, reference_contact=panel.ANGLE)
     return draft.graph
 
