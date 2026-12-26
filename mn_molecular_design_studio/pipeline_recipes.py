@@ -107,6 +107,11 @@ def _gromacs():
 
 
 RECIPES = {
+    "diverse_poses": Recipe(
+        "Select diverse docking hits",
+        "Choose saved scores and a cutoff, then keep representatives from Tanimoto clusters.",
+        screening_recipes.diverse_poses,
+    ),
     "hit_selection": Recipe(
         "Hit selection and interaction analysis",
         "Start with a docking run. Select hits by score, assess contacts and check geometry. "
@@ -175,12 +180,12 @@ RECIPES = {
     "hybrid_counter_screen": Recipe(
         "Counter-screen saved docking hits",
         "Choose saved poses, a score cutoff and primary contacts. Check geometry and H-bonds, then use "
-        "Uni-Dock Pro Hybrid to exclude hits with a counter-site H-bond.",
+        "Uni-Dock Pro to check geometry and exclude hits with a counter-site H-bond.",
         screening_recipes.counter_screen,
     ),
     "four_engine_redocking": Recipe(
         "Redock with four engines",
-        "Compare Uni-Dock Pro Hybrid, RosettaLigand, AlphaFold 3 and Mol-1 on the same receptor, "
+        "Compare Uni-Dock Pro, RosettaLigand, AlphaFold 3 and Mol-1 on the same receptor, "
         "reference ligand and compounds. Set the numbering and Pharmit query for each engine.",
         partial(screening_recipes.redocking, paired=False),
     ),
@@ -194,6 +199,12 @@ RECIPES = {
         "Compare saved engine poses",
         "Choose existing pose collections for three targets. Compare by compound without rerunning the engines.",
         partial(screening_recipes.target_panel, start=screening_stages.EVIDENCE),
+    ),
+    "saved_screen_to_shortlist": Recipe(
+        "From docking results to a receptor pair shortlist",
+        "Start with saved Classic or Hybrid scores. Check contacts and geometry, counter-screen hits, "
+        "then redock and cofold with four engines per receptor. Review the shortlist before MD.",
+        screening_recipes.saved_screen_to_shortlist,
     ),
     "paired_pose_shortlist": Recipe(
         "Compare two receptors for MD",

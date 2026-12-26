@@ -3291,7 +3291,7 @@ def _validate_graph(graph, *, require_inputs, require_files, allow_incomplete=Fa
             from mn_molecular_design_studio.candidate_execution import node_policy
 
             if node_policy(graph, node["data"])["mode"] != "sharded":
-                raise PipelineInputError(node_id, "Enable batches for worker-local Hybrid docking and assessment.")
+                raise PipelineInputError(node_id, "Enable batches for worker-local docking and assessment.")
         if require_inputs and kind == "docked_pose_assess":
             from mn_molecular_design_studio.docked_pose_shortlist import assessment_tools
 
@@ -4005,6 +4005,23 @@ NODE_CATALOG["docked_pose_source"]["inputs"] = [
     {"id": "screen", "label": "Completed screening run", "accepts": ["screening_run"], "optional": True}]
 NODE_CATALOG["docked_pose_source"]["outputs"].append(
     {"id": "pose_evidence", "label": "Saved engine poses", "type": "ligand_pose_evidence"})
+
+NODE_CATALOG["tanimoto_diversity"] = _spec(
+    "tanimoto_diversity", "Tanimoto diversity", "Collection",
+    "Keep representatives from each chemical cluster. Uses feature Morgan fingerprints (radius 2, "
+    "1024 bits, chirality). The first matching leader wins. Leave ranking blank to keep input order.",
+    accepts=["candidates", "prediction"], output="candidates", formats=(), fields=[
+        field("similarity_threshold", "Tanimoto similarity", .60, minimum=.01, maximum=1., section="basic"),
+        field("cluster_limit", "Maximum clusters", 25, minimum=1, maximum=1000, section="basic"),
+        field("members_per_cluster", "Compounds per cluster", 3, minimum=1, maximum=1000, section="basic"),
+        field("ranking_metric", "Rank by measurement (optional)", "", kind="text", section="basic"),
+        field("higher_is_better", "Higher scores first", False, kind="boolean", section="basic"),
+    ])
+NODE_CATALOG["tanimoto_diversity"]["outputs"] = [
+    {"id": "out", "label": "Representatives", "type": "candidates"},
+    {"id": "fail", "label": "Other compounds", "type": "candidates"},
+    {"id": "unresolved", "label": "Review", "type": "candidates"},
+]
 
 NODE_CATALOG["compound_set_export"] = _spec(
     "compound_set_export", "Build compound set from passing poses", "Collection",

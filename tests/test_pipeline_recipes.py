@@ -210,6 +210,7 @@ def test_student_can_preview_and_fork_recipes_without_publishing(api_data):
 
 
 @pytest.mark.parametrize("key", ["library_to_md_shortlist", "paired_pose_shortlist", "hybrid_counter_screen",
+                                "saved_screen_to_shortlist",
                                 "target_panel", "library_to_md", "library_to_md_empty"])
 def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monkeypatch):
     """Run the actual scheduler graph and filters with synthetic worker responses."""
@@ -222,6 +223,14 @@ def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monke
 
     md = key in {"library_to_md", "library_to_md_empty"}
     graph = prepared("library_to_md" if md else key)
+    if key == "saved_screen_to_shortlist":
+        from mn_molecular_design_studio.pipeline_blocks import insert_block
+        wire = next(e for e in graph["edges"] if e["source"] == "hits")
+        graph, diversity = insert_block(graph, wire["id"], "tanimoto_diversity", "in")
+        by_id = {n["id"]: n["data"]["params"] for n in graph["nodes"]}
+        by_id["counter-screen"]["workflow_parameters"]["docking_mode"] = "classic"
+        by_id["primary-unidock_pro"]["workflow_parameters"]["docking_mode"] = "classic"
+        by_id["counter-unidock_pro"]["workflow_parameters"]["docking_mode"] = "hybrid"
     if md:
         from mn_molecular_design_studio import md_sources, md_pipeline, runtime
         from mn_molecular_design_studio.cluster import config
@@ -284,7 +293,7 @@ def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monke
                        "shortlist_target_direct_hbond_residues": 1, "target_side_chain_hydrogen_bond": True}
             if counter:
                 metrics["target_residue_hydrogen_bond"] = None if compound == "unknown" else compound == "no"
-                if key == "library_to_md_shortlist":
+                if key in {"library_to_md_shortlist", "saved_screen_to_shortlist"}:
                     metrics["target_hydrogen_bond_regions"] = 0
                 elif compound != "unknown":
                     metrics["target_hydrogen_bond_regions"] = int(compound == "no")
@@ -338,18 +347,28 @@ def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monke
     def collect(params, *args):
         assert params["docking_sources"] == [dict(source_job="campaign/demo", field="vina_score",
                                                    direction="lower", threshold=-6.)]
-        return list(poses("screen")), {}, []
+        rows = list(poses("screen"))
+        if key == "saved_screen_to_shortlist":
+            for row, smiles in zip(rows, ["CCO", "CCN", "C"], strict=True):
+                row["raw_metadata"]["ligand_smiles"] = smiles
+        return rows, {}, []
 
     def simulate(parent, node, current, source, params, fingerprint, settings, **kwargs):
         workflow = params.get("workflow_parameters", {})
         assert settings["batch_size"] == (50 if node["data"]["kind"] == "tile_pose_redocking" else 500)
-        if key == "library_to_md_shortlist" and workflow:
+        if key == "saved_screen_to_shortlist" and node["id"] in {
+                "counter-screen", "primary-unidock_pro", "counter-unidock_pro"}:
+            assert workflow["docking_mode"] == ("hybrid" if node["id"] == "counter-unidock_pro" else "classic")
+        if key in {"library_to_md_shortlist", "saved_screen_to_shortlist"} and workflow:
             path = source["workflow_inputs"]["compounds"]["tile_artifact"]["path"]
             assert {row["compound_id"] for row in load_compound_set(Path(path))["compounds"]} == {"yes", "no", "unknown"}
         if node["data"]["kind"] == "tile_pose_redocking":
             assert workflow["export_pose_geometry"]
         rows = list(poses(workflow.get("engine", "screen"), node["id"].startswith(
             ("counter", "receptor-2-" if md else "receptor-3-"))))
+        if key == "saved_screen_to_shortlist" and node["id"] == "assess":
+            for row, smiles in zip(rows, ["CCO", "CCN", "C"], strict=True):
+                row["raw_metadata"]["ligand_smiles"] = smiles
         if md and node["id"].startswith("receptor-1-"):
             current["batches"] = [{"job_run_dir": str(redock), "status": "completed"}]
             for row in rows:

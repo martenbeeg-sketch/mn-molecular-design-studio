@@ -127,6 +127,7 @@ INLINE_REVIEWS = {
     "candidate_analyzer": "Review which measurements were recorded for each candidate.",
     "candidate_rank": "Check the ranking field, its direction and missing scores.",
     "campaign_stop": "Review the recorded stop reason.",
+    "tanimoto_diversity": "Check chemical cluster representatives and compounds needing review.",
     "compound_set_export": "Trace the exported compounds to the selected poses.",
     "ligand_pose_collection": "Check source compound and pose IDs in each collection.",
     "ligand_pose_consensus": "Compare the methods represented for each compound.",

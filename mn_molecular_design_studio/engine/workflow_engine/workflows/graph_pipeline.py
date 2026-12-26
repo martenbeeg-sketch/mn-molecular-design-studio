@@ -1977,6 +1977,20 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         output = _local_source(parent, node_id, rows, target)
                         write_json(Path(output["run_dir"]) / "docking_selection.json", summary)
                         complete(node_id, output, fingerprint(kind, params, [])); progressed = True; continue
+                    if kind == "tanimoto_diversity":
+                        from mn_molecular_design_studio.pose_diversity import select
+
+                        branches = {"out": [], "fail": [], "unresolved": []}
+                        for row in select(_absolute_candidates(source), params):
+                            branches[row["raw_metadata"]["selection"]["routed_to"]].append(row)
+                        output = _local_source(parent, node_id, branches.pop("out"), source.get("target"))
+                        output["port_outputs"] = {
+                            port: {**_local_source(parent, f"{node_id}_{port}", rows, source.get("target")),
+                                   "route_port": port}
+                            for port, rows in branches.items()}
+                        complete(node_id, output, fingerprint(kind, params, [source["fingerprint"]]))
+                        progressed = True
+                        continue
                     if kind == "compound_set_export":
                         path = parent / "artifacts" / "pipeline_inputs" / node_id / "selected-compounds.json"
                         path.parent.mkdir(parents=True, exist_ok=True)

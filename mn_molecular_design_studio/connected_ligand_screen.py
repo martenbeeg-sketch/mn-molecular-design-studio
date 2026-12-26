@@ -20,13 +20,17 @@ def required_contact_inputs(graph):
         if edge["source"] in nodes:
             incoming_edges[edge["target"]].append(edge)
 
-    def parents(key, kind, port=None):
+    def parents(key, kind, port=None, seen=frozenset()):
+        if key in seen:
+            return
         for edge in incoming_edges[key]:
             if port and edge.get("targetHandle") != port:
                 continue
             source = edge["source"]
             if nodes[source]["data"]["kind"] == kind and nodes[source]["data"].get("enabled", True):
                 yield source
+            elif nodes[source]["data"]["kind"] == "tanimoto_diversity":
+                yield from parents(source, kind, seen=seen | {key})
 
     required = set()
     for key, node in nodes.items():

@@ -1083,13 +1083,26 @@ def _render_tile_workflow_settings(tile, settings, node, graph, key, owner_id=""
         if tile.workflow in {"ligand.docking.unidock_pro_assessment", "ligand.docking.redock_assess"}:
             from .connected_ligand_screen import required_contact_inputs
 
+            if tile.workflow.endswith("redock_assess"):
+                engine = next(p for p in descriptors if p["name"] == "engine")
+                values["engine"] = _render_workflow_parameter(engine, values.get("engine", "unidock_pro"), key)
+                descriptors = [p for p in descriptors if p["name"] != "engine"]
+            if values.get("engine", "unidock_pro") == "unidock_pro":
+                values["docking_mode"] = st.radio(
+                    "Uni-Dock Pro scoring", ["hybrid", "classic"], horizontal=True, format_func=str.title,
+                    index=int(values.get("docking_mode") == "classic"), key=key + "-docking_mode",
+                    help="Classic uses the receptor for scoring. Hybrid also uses the reference ligand. "
+                         "The reference stays connected for alignment or assessment in either mode.")
+            else:
+                values.pop("docking_mode", None)
+            descriptors = [p for p in descriptors if p["name"] != "docking_mode"]
             if node["id"] in required_contact_inputs(graph):
                 st.caption("The H-bond filter needs a contact residue in author numbering (chain:number:name). "
                            "Use the same site and numbering file for all engines on this receptor.")
                 for field in descriptors:
                     if field["name"] in {"contact_residue", "target_numbering_file"}:
                         field["required"] = True
-            if settings.get("engine") == "alphafold3":
+            if values.get("engine") == "alphafold3":
                 for field in descriptors:
                     if field["name"] == "accept_alphafold3_terms":
                         field["required"] = True

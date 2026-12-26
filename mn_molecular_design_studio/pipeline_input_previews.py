@@ -496,7 +496,11 @@ def _draw_connected_structures(inputs, local, remote, *, key, state=None, pendin
             detail = f"{label} · Run {connection.run_code}" if connection.output is not None else f"{label} · Saved input"
             available[edge_id] = (detail, local[edge_id], False)
         elif not pending:
-            if connection.output is None and source["kind"] in {"tile_complex_prepare", "filter"}:
+            if connection.output is None and source["kind"] == "ligand_sdf_input" and not source["params"].get("ligand_sdf"):
+                st.caption(f"MolView · Choose a ligand in {label} to preview it.")
+            elif connection.output is None and source["kind"] in {
+                    "tile_complex_prepare", "filter", "tanimoto_diversity", "docked_pose_source",
+                    "docked_pose_assess", "tile_hybrid_pose_assessment", "tile_pose_redocking"}:
                 st.caption(f"MolView · {label} will supply its structure after the step runs.")
             else:
                 st.caption(f"MolView · {label} has no matching structure available on this workstation.")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import re
 from pathlib import Path
+from typing import Literal
 
 from mn_molecular_design_studio.cluster.config import artifact_uri, identity
 from mn_molecular_design_studio.collection_policy import collection_scope
@@ -35,8 +36,13 @@ def validate_request(parameters, *, require_files):
     from .ligand_tools import validate_ligand_tool_request
     from mn_molecular_design_studio.docked_pose_shortlist import normalize_contact_rules
 
+    mode = parameters.get("docking_mode", "hybrid")
+    if mode not in {"classic", "hybrid"}:
+        raise ValueError("Choose Classic or Hybrid docking.")
+    if not parameters.get("reference_ligand_sdf"):
+        raise ValueError("Choose the reference ligand for alignment and the native control.")
     validate_ligand_tool_request("ligand.docking.unidock_pro",
-        {**parameters, "mode": "hybrid", "num_modes": 1, "align_longest_axis_to_x": True,
+        {**parameters, "mode": mode, "num_modes": 1, "align_longest_axis_to_x": True,
          "alignment_ligand_sdf": parameters.get("reference_ligand_sdf")}, require_files=require_files)
     verified_image_pins(parameters.get("docking_image_pins"))
     if not 1 <= parameters.get("relax_repeats", 1) <= 5 or not 0 <= parameters.get("pocket_radius", 6.) <= 12:
@@ -53,6 +59,18 @@ def validate_request(parameters, *, require_files):
     labels = author_labels(read_json(Path(numbering_file)), file_digest(Path(parameters["target_pdb"])))
     if residue and residue not in labels.values():
         raise ValueError("The chosen author residue is absent from the verified target map.")
+
+
+def control_reference(dock, ligand, mode):
+    """Match the native control to the docked frame without adding a guide to Classic scoring."""
+    inputs = dock / "artifacts/input"
+    if mode == "hybrid":
+        return inputs / "reference_ligand.sdf"
+    from .ligand_tools import transform_sdf_coordinates
+
+    transformed = dock.parent / "aligned_control.sdf"
+    transform_sdf_coordinates(ligand, transformed, read_json(inputs / "alignment_transform.json"))
+    return transformed
 
 
 def _contact_profile(file):
@@ -77,9 +95,10 @@ def run_unidock_pro_assessment(
     contact_residue: str = "", search_mode: str = "balance", seed: int = 42,
     scrub_ph: float = 7.4, scrub_protocol: str = "molscrub_0_1_0", scrub_skip_tautomer: bool = True,
     relax_repeats: int = 1, pocket_radius: float = 6., cpu_cores: int = 16, gpu_device: str = "0",
-    job_name: str = "Hybrid docking and pose assessment", docking_image_pins: dict[str, str] | None = None,
+    job_name: str = "Docking and pose assessment", docking_image_pins: dict[str, str] | None = None,
+    docking_mode: Literal["hybrid", "classic"] = "hybrid",
 ) -> Path:
-    """Hybrid docking, FastRelax, PoseBusters, native contacts and Pharmit with a minimized native control."""
+    """Uni-Dock Pro docking, FastRelax, PoseBusters, native contacts and Pharmit with a minimized native control."""
     from .ligand_tools import run_ligand_unidock_pro
     from .quality import run_docked_pose_assess
     from .quality_ligands import docking_candidates
@@ -87,12 +106,12 @@ def run_unidock_pro_assessment(
 
     docking = dict(target_pdb=target_pdb, compound_set_file=compound_set_file,
                    reference_ligand_sdf=reference_ligand_sdf, center_x=center_x, center_y=center_y, center_z=center_z,
-                   size_x=size_x, size_y=size_y, size_z=size_z, mode="hybrid", num_modes=1,
+                   size_x=size_x, size_y=size_y, size_z=size_z, mode=docking_mode, num_modes=1,
                    search_mode=search_mode, seed=seed, scrub_ph=scrub_ph, scrub_protocol=scrub_protocol,
                    scrub_skip_tautomer=scrub_skip_tautomer, cpu_cores=cpu_cores, gpu_device=gpu_device,
                    align_longest_axis_to_x=True, alignment_ligand_sdf=reference_ligand_sdf,
                    preserve_box_size_after_alignment=True, job_name=job_name)
-    validate_request({**docking, "target_numbering_file": target_numbering_file, "contact_residue": contact_residue,
+    validate_request({**docking, "docking_mode": docking_mode, "target_numbering_file": target_numbering_file, "contact_residue": contact_residue,
                       "relax_repeats": relax_repeats, "pocket_radius": pocket_radius,
                       "docking_image_pins": docking_image_pins}, require_files=True)
     image_fingerprint = None
@@ -126,7 +145,7 @@ def run_unidock_pro_assessment(
     # The nested docking job uses the GPU already reserved by its batch.
     write_json(dock / "metadata.json", {key: allocation[key] for key in
                                        ("scheduler_backend", "resource_allocation") if key in allocation})
-    update_status(run, "running", current_phase="Uni-Dock Pro Hybrid")
+    update_status(run, "running", current_phase=f"Uni-Dock Pro {docking_mode.title()}")
     with collection_scope("none"), adopt_next_job_creation(JobPaths("ligand-docking", job.run_id, dock)):
         run_ligand_unidock_pro(**docking)
     dock_result = read_json(dock / "result.json")
@@ -134,7 +153,7 @@ def run_unidock_pro_assessment(
     control = {}
     if dock_result.get("success"):
         receptor = dock / "artifacts/input/receptor.pdb"
-        reference = dock / "artifacts/input/reference_ligand.sdf"
+        reference = control_reference(dock, reference_ligand_sdf, docking_mode)
         if numbering:
             numbering = transfer_target_residue_numbering(numbering, target_pdb, receptor)
         candidates = docking_candidates(dock)
@@ -143,7 +162,7 @@ def run_unidock_pro_assessment(
             pose = Path(candidate["complex_pdb"])
             raw.update(shortlist_pose_id=candidate["candidate_id"],
                        shortlist_docking_score=candidate["metrics"]["best_score_kcal_mol"],
-                       shortlist_docking_protocol={"engine": "Uni-Dock Pro", "mode": "hybrid", "units": "kcal/mol"},
+                       shortlist_docking_protocol={"engine": "Uni-Dock Pro", "mode": docking_mode, "units": "kcal/mol"},
                        docking_pose_locator={"workstation_id": identity(), "job_reference": f"{job.task_group}/{job.run_id}",
                            "artifact": artifact_uri(identity(), job.task_group, job.run_id, str(pose.relative_to(run))),
                            "sha256": raw["source_structure_digest"]},

@@ -4,7 +4,7 @@ from __future__ import annotations
 from . import screening_panel as panel, screening_stages as stages
 
 
-ENGINES = {"unidock_pro": "Uni-Dock Pro Hybrid", "rosetta_ligand": "RosettaLigand",
+ENGINES = {"unidock_pro": "Uni-Dock Pro", "rosetta_ligand": "RosettaLigand",
            "alphafold3": "AlphaFold 3", "mol1": "Mol-1"}
 COMPOUNDS = "Selected compounds"
 LIBRARY = "Compound library"
@@ -101,10 +101,11 @@ class _Screen:
         self.group("Select primary hits", 4)
 
         self.receptor("counter", 4.5, 0)
-        self.step("counter-screen", "tile_hybrid_pose_assessment", "Hybrid counter-screen", 4, 1, batch=500)
+        self.step("counter-screen", "tile_hybrid_pose_assessment", "Counter-screen and assess", 4, 1, batch=500)
         self.inputs("counter-screen", "counter", "primary-set")
         self.step("selective", "filter", "Require no counter-site H-bond", 4, 2,
-                  metric="target_hydrogen_bond_regions", operator="<=", threshold=0)
+                  rules=[dict(field="target_hydrogen_bond_regions", operator="<=", value=0),
+                         dict(field="posebusters_failed_test_count", operator="<=", value=0)])
         self.wire("counter-screen", "selective")
         self.step("selected", "compound_set_export", "Collect selected compounds", 3.5, 3)
         self.wire("selective", "selected")
@@ -150,8 +151,8 @@ class _Screen:
         self.outputs("shortlist", "MD shortlist", 3.5, 2)
         self.group("Review before starting MD", 3)
 
-    def outputs(self, source, selected, center, row):
-        branches = (("out", selected), ("fail", "Rejected compounds"), ("unresolved", "Review missing evidence"))
+    def outputs(self, source, selected, center, row, rejected="Rejected compounds"):
+        branches = (("out", selected), ("fail", rejected), ("unresolved", "Review missing evidence"))
         for column, (port, label) in enumerate(branches):
             self.step(port, "results", label, center - 1 + column, row, selected_filter_rows_only=port == "out")
             self.wire(source, port, outlet=port)
@@ -270,6 +271,15 @@ def library_to_md():
                         start=LIBRARY, simulate=True)
 
 
+def diverse_poses():
+    draft = _Screen()
+    draft.step("poses", "docked_pose_source", "Select hits by score", 1, 0, pose_limit_per_run=0)
+    draft.step("diversity", "tanimoto_diversity", "Tanimoto diversity", 1, 1)
+    draft.wire("poses", "diversity")
+    draft.outputs("diversity", "Cluster representatives", 1, 2, rejected="Other compounds")
+    return draft.graph
+
+
 def hit_selection():
     draft = _Screen()
     draft.step("poses", "docked_pose_source", "Select hits by score", 1, 0, pose_limit_per_run=0)
@@ -299,6 +309,13 @@ def counter_screen():
 def redocking(*, paired):
     draft = _Screen()
     draft.compare(paired=paired)
+    return draft.graph
+
+
+def saved_screen_to_shortlist():
+    draft = _Screen()
+    draft.selection()
+    draft.compare(selected=True)
     return draft.graph
 
 

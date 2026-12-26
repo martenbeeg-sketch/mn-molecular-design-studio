@@ -81,7 +81,7 @@ TILES = {
                                           "Design engine", "candidates", TARGET),
     "tile_design_boltzgen_tasks": TileWorkflow("BoltzGen · Ligand and redesign", "design.boltzgen",
                                               "Design pipeline", "candidates", TARGET),
-    "tile_hybrid_pose_assessment": TileWorkflow("Uni-Dock Pro Hybrid and pose assessment",
+    "tile_hybrid_pose_assessment": TileWorkflow("Uni-Dock Pro and pose assessment",
         "ligand.docking.unidock_pro_assessment", "Docking", "candidates", TARGET + COMPOUNDS + REFERENCE_LIGAND),
     "tile_pose_redocking": TileWorkflow("Dock or cofold and assess poses",
         "ligand.docking.redock_assess", "Docking", "candidates", TARGET + COMPOUNDS + REFERENCE_LIGAND),
