@@ -4048,6 +4048,9 @@ NODE_CATALOG["ligand_pose_consensus"] = _spec(
        field("comparison_mode", "Compare", screening_panel.PAIR, kind="select", section="basic",
              options=[screening_panel.PAIR, screening_panel.PANEL],
              help="Target panel applies the criterion set on each pose collection."),
+       field("reference_contact", "Contact required for each reference vote", screening_panel.REPORTED,
+             kind="select", section="basic", options=list(screening_panel.REFERENCE_CONTACTS),
+             help="Use the same site on each reference engine. Angle support requires native bonded-hydrogen evidence."),
        field("rmsd_cutoff", "Pose agreement RMSD (Å)", 2., minimum=.01, maximum=20., section="basic"),
        field("minimum_agreeing_engines", "Minimum agreeing engines", 2, minimum=2, maximum=10, section="basic")])
 NODE_CATALOG["ligand_pose_consensus"]["inputs"] = [
@@ -4166,8 +4169,11 @@ def _declared_output_metrics(kind: str, spec: dict | None = None) -> list[dict]:
                        for field, label, unit in (
             ("primary_pose_consensus_pass", "Primary pose agreement", "0 or 1"),
             ("primary_side_chain_hbond", "Primary side-chain hydrogen bond", "0 or 1"),
+            ("primary_angle_supported", "Primary angle-supported side-chain H-bond", "0 or 1"),
             ("primary_posebusters_pass", "Primary PoseBusters pass", "0 or 1"),
             ("counter_any_residue_hbond", "Counter-receptor hydrogen bond", "0 or 1"),
+            ("counter_any_proximity", "Counter-receptor proximity within 4.5 Å", "0 or 1"),
+            ("counter_evaluated_engines", "Counter engines with H-bond evidence", "count"),
             ("primary_consensus_engine_count", "Agreeing primary engines", "count"),
             ("primary_t3_pharmit_fraction", "Primary Pharmit match", "fraction"),
             ("counter_t3_pharmit_fraction", "Counter-receptor Pharmit match", "fraction")))

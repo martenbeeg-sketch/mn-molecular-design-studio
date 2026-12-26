@@ -290,7 +290,8 @@ def test_screening_outputs_follow_selection_ports(key, prepared, tmp_path, monke
     def poses(engine, counter=False):
         for compound in ("yes", "no", "unknown"):
             metrics = {"pose_engine": engine, "posebusters_passed_all": True, "posebusters_failed_test_count": 0,
-                       "shortlist_target_direct_hbond_residues": 1, "target_side_chain_hydrogen_bond": True}
+                       "shortlist_target_direct_hbond_residues": 1, "target_side_chain_hydrogen_bond": True,
+                       "target_side_chain_angle_supported_hydrogen_bond": True}
             if counter:
                 metrics["target_residue_hydrogen_bond"] = None if compound == "unknown" else compound == "no"
                 if key in {"library_to_md_shortlist", "saved_screen_to_shortlist"}:

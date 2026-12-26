@@ -2885,8 +2885,17 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
                 with st.container(border=True):
                     columns = st.columns(2)
                     for index, field in enumerate(primary):
+                        if kind == "ligand_pose_consensus" and field["name"] == "reference_contact":
+                            from .screening_panel import PANEL
+
+                            if values["comparison_mode"] == PANEL:
+                                continue
                         with columns[index % 2]:
                             values[field["name"]] = _render_field(field, values, key)
+                    if kind == "ligand_pose_consensus":
+                        st.caption("Each vote needs a distinct engine, matching chemistry and a PoseBusters pass. "
+                                   "Every pair of votes must be within the RMSD limit in the same receptor frame. "
+                                   "A missing measurement cannot rule out a contact.")
             if kind == "rfdiffusion_beta_pairing":
                 with st.container(border=True):
                     values.update(render_backbone_sampling(values, key=key))

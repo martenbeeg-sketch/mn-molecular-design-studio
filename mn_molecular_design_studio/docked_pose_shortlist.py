@@ -334,10 +334,14 @@ def contact_metrics(rules, residue_labels, contact_rows, *, method="native_ligan
 
     hard_pass, prefer = [], []
     direct = set()
+    uncertain = set()
     for rule in rules:
         matched = matches(rule, rule["interaction"])
-        if matches(rule, "hydrogen_bond") is True:
+        bond = matches(rule, "hydrogen_bond")
+        if bond is True:
             direct.add(rule["residue"])
+        elif bond is None:
+            uncertain.add(rule["residue"])
         if rule["mode"] == "prefer":
             prefer.append(matched)
         elif rule["mode"] == "avoid":
@@ -345,8 +349,9 @@ def contact_metrics(rules, residue_labels, contact_rows, *, method="native_ligan
         else:
             hard_pass.append(matched)
     metrics = {"shortlist_preferred_contacts_matched": sum(value is True for value in prefer),
-               "shortlist_preferred_contacts_evaluated": sum(value is not None for value in prefer),
-               "shortlist_target_direct_hbond_residues": len(direct)}
+               "shortlist_preferred_contacts_evaluated": sum(value is not None for value in prefer)}
+    if not uncertain - direct:
+        metrics["shortlist_target_direct_hbond_residues"] = len(direct)
     evaluated_sites = {(rule["residue"], rule["atom"]) for rule in rules}
     if len(evaluated_sites) == 1:
         residue, selected_atom = evaluated_sites.pop()

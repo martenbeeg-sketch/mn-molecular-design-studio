@@ -2028,15 +2028,18 @@ def run_graph_pipeline(graph: dict, pipeline_name: str, owner_id: str, project_i
                         if {e["targetHandle"] for e, _ in inputs} != {"alpha", "beta"}:
                             raise ValueError("Both receptor collections are required for comparison.")
                         inputs.sort(key=lambda pair: pair[0]["targetHandle"] != "alpha")
+                        expected = [set(screening_panel.connected_engines(nodes, plan["incoming_edges"], e["source"]))
+                                    for e, _ in inputs]
                         if params["comparison_mode"] == screening_panel.PANEL:
                             collections = [(nodes[edge["source"]]["data"], _absolute_candidates(item))
                                            for edge, item in inputs]
-                            rows = list(screening_panel.compare_panel(collections, params))
+                            rows = list(screening_panel.compare_panel(collections, params, expected_engines=expected))
                         else:
                             if len(inputs) != 2:
                                 raise ValueError("Choose Target panel to compare more than two receptors.")
                             rows = list(connected_ligand_screen.compare_poses(
-                                _absolute_candidates(inputs[0][1]), _absolute_candidates(inputs[1][1]), params))
+                                _absolute_candidates(inputs[0][1]), _absolute_candidates(inputs[1][1]), params,
+                                expected_engines=expected))
                         output = _local_source(parent, node_id, rows)
                         identity = {**params, "targets": [(e["source"], nodes[e["source"]]["data"]["label"]) for e, _ in inputs]}
                         complete(node_id, output, fingerprint(kind, identity, [item["fingerprint"] for _, item in inputs]))

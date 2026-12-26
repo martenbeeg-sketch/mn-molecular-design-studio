@@ -443,6 +443,8 @@ Choose **Saved measurements** instead if you want to change the filter.
 |---|---|---|
 | Compound files | **Prepare and screen a library** | Fingerprints, centroids and a Uni-Dock Pro Hybrid screen |
 | A registered library and centroids | **Large-library screen** | A screen without repeating preparation |
+| Saved scores and a diversity target | **Select diverse docking hits** | Ranked representatives, other compounds and rows that need review |
+| Saved scores and two receptors | **From docking results to a receptor pair shortlist** | Primary and counter screening, four engines per receptor and a shortlist for review |
 | Saved docking runs | **Counter-screen saved docking hits** | Compounds that pass primary contact and geometry checks and lack a measured counter-site H-bond |
 | Selected compounds and one receptor | **Redock with four engines** | Uni-Dock Pro Hybrid, RosettaLigand, AlphaFold 3 and Mol-1 results side by side |
 | Selected compounds and two receptors | **Compare two receptors for MD** | Separate lists of shortlisted, rejected and unresolved compounds |
@@ -452,6 +454,38 @@ If you still need to decide on a score cutoff, start with **Prepare and
 screen a library**. Inspect the score distribution in **My Results** before
 using **Counter-screen saved docking hits**. To assess saved poses without a
 second receptor, use **Docked poses to MD shortlist**.
+
+**Reuse a receptor pair workflow**
+
+In **Small molecules**, choose **Start at a stage → Compare target and engine
+results → From docking results to a receptor pair shortlist**. Edit and save
+the connected steps on the canvas. You can change the library, receptors,
+sites and engines for each study.
+
+- Open **Set score cutoff and primary contacts** and select a saved run.
+  Classic uses the Vina cutoff. The optional presets are **Classic · Vina
+  ≤ −10.463** and **Hybrid ≤ −14.154**. Choose a cutoff appropriate to your
+  study. The distribution counts the full score table. Run setup estimates
+  how many poses have a recorded reference and how many batches that could
+  mean. The actual count depends on available files.
+- Set the Uni-Dock Pro mode separately in the counter-screen and redocking
+  steps. Selecting a saved score cutoff leaves those choices unchanged.
+- For optional diversity selection, insert **Tanimoto diversity** between
+  **Require H-bond and valid geometry** and **Collect primary hits**. Connect
+  **Representatives** to the latter. To start from scores alone, use
+  **Select hits by score → Select diverse docking hits**. The first matching
+  cluster wins, so check the ranking field and direction.
+- In **Compare poses by compound**, choose the contact required for each
+  reference vote. This starter uses angle-supported side-chain H-bonds.
+  The reported option also accepts distance-only H-bonds. Choose **No
+  contact required** for geometry agreement alone. Each engine must pass
+  PoseBusters and match the input chemistry. Every pair of agreeing poses
+  must be within the RMSD limit in one receptor frame.
+- In **Check agreement, geometry and contacts**, the counter rule requires
+  a measured absence of H-bonds across the counter engines. Missing evidence
+  cannot establish absence. To exclude proximity as well, add the counter
+  proximity measurement with a maximum of zero. Review the three outputs
+  before using any poses for MD.
 
 For **Library to MD shortlist**, check each stage before submitting.
 
@@ -466,8 +500,9 @@ For **Library to MD shortlist**, check each stage before submitting.
    for a direct H-bond at a chosen site and zero failed PoseBusters checks.
    Review the filter if your study uses a different interaction.
 3. Configure the counter-receptor, its reference ligand, residue map and site.
-   The counter-screen keeps measured zero H-bonds at that site. Missing
-   measurements cannot pass. Both assessment stages use batches of 500.
+   The counter-screen requires a PoseBusters pass and measured zero H-bonds
+   at that site. Missing measurements cannot pass. Both assessment stages
+   use batches of 500.
 4. Choose the matching primary receptor and ligand for redocking. The
    counter-receptor and ligand are already connected. Set the docking box,
    residue numbering file, Pharmit query and contact for each engine in

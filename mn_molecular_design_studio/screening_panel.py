@@ -8,11 +8,20 @@ PANEL = "Target panel"
 REPORT = "Report poses"
 AGREEMENT = "Engine agreement"
 GEOMETRY = "Pass PoseBusters"
+ANGLE = "Angle-supported side-chain H-bond"
+REPORTED = "Reported side-chain H-bond"
+NO_CONTACT_RULE = "No contact required"
+REFERENCE_CONTACTS = {
+    ANGLE: "target_side_chain_angle_supported_hydrogen_bond",
+    REPORTED: "target_side_chain_hydrogen_bond",
+    NO_CONTACT_RULE: None,
+}
 CONTACTS = {
     f"{action} {name}": (field, action == "Require")
     for action in ("Require", "Avoid")
     for name, field in (("H-bond", "target_residue_hydrogen_bond"),
                         ("side-chain H-bond", "target_side_chain_hydrogen_bond"),
+                        (ANGLE.lower(), REFERENCE_CONTACTS[ANGLE]),
                         ("proximity", "target_residue_proximity_contact"))
 }
 CRITERIA = [REPORT, AGREEMENT, GEOMETRY, *CONTACTS]
@@ -42,12 +51,30 @@ def metrics_for(collections):
                        unit=unit, method=PANEL)
 
 
+def connected_engines(nodes, incoming, source):
+    """Include wired engines even when they returned no candidates."""
+    data = nodes[source]["data"]
+    if data["kind"] == "tile_pose_redocking":
+        yield data["params"]["workflow_parameters"].get("engine", "unidock_pro")
+    elif data["kind"] == "ligand_pose_collection":
+        for edge in incoming[source]:
+            yield from connected_engines(nodes, incoming, edge["source"])
+
+
 def validate_inputs(nodes, incoming, key):
     params = nodes[key]["data"]["params"]
     sources = [edge["source"] for edge in incoming[key]]
     if params["comparison_mode"] == PAIR:
         if len(sources) > 2:
             raise ValueError("Choose Target panel to compare more than two receptors.")
+        for source in sources:
+            if nodes[source]["data"]["kind"] != "ligand_pose_collection":
+                continue
+            parents = [nodes[edge["source"]]["data"] for edge in incoming[source]]
+            settings = [p["params"]["workflow_parameters"] for p in parents if p["kind"] == "tile_pose_redocking"]
+            sites = {(p.get("contact_residue"), p.get("contact_atom") or "") for p in settings if p.get("contact_residue")}
+            if len(sites) > 1:
+                raise ValueError(f"{nodes[source]['data']['label']} needs the same contact site for every engine.")
         return
     slots, reused = set(), set()
     for source in sources:
@@ -114,7 +141,8 @@ def _evaluate(rows, expected, criterion, params):
         measurements["pass"] = 1
     elif criterion == AGREEMENT:
         minimum = params["minimum_agreeing_engines"]
-        if count >= minimum or (complete and len(engines) >= minimum and closest is not None):
+        measured = all(isinstance(row["metrics"].get("posebusters_passed_all"), bool) for row in rows)
+        if count >= minimum or (complete and measured and len(engines) >= minimum and closest is not None):
             measurements["pass"] = int(count >= minimum)
     elif criterion == GEOMETRY:
         if "posebusters_pass" in measurements:
@@ -139,13 +167,15 @@ def _check_identity(compound, chemistry):
             raise ValueError(f"{compound} has conflicting recorded ligand chemistry across targets.")
 
 
-def compare_panel(collections, params):
+def compare_panel(collections, params, *, expected_engines=None):
     """Collections are in reference-first order. Slot numbers survive canvas rewiring."""
     groups = []
     identities = defaultdict(set)
-    for data, rows in collections:
+    for index, (data, rows) in enumerate(collections):
         by_compound = defaultdict(list)
         engines, sites = set(), set()
+        if expected_engines:
+            engines.update(expected_engines[index])
         for row in rows:
             raw, metrics = row["raw_metadata"], row["metrics"]
             compound = raw.get("compound_id")

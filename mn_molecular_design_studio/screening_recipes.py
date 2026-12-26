@@ -127,7 +127,7 @@ class _Screen:
             self.step(output, "results", "Compare assessed poses", column + 1.5, 2)
         self.group("Redock and cofold · " + side, 0)
 
-    def compare(self, *, paired=True, selected=False):
+    def compare(self, *, paired=True, selected=False, reference_contact=panel.REPORTED):
         compounds = "selected" if selected else "compounds"
         if not selected:
             self.step(compounds, "compound_set_input", "Compounds to compare", 3.5 if paired else 1.5, 0)
@@ -138,13 +138,12 @@ class _Screen:
             return
         self.redock("counter", 4.25, compounds, paired=True, reuse_receptor=selected)
         self.y += 3 * 280 + 90
-        self.step("consensus", "ligand_pose_consensus", "Compare poses by compound", 3.5, 0)
+        self.step("consensus", "ligand_pose_consensus", "Compare poses by compound", 3.5, 0,
+                  reference_contact=reference_contact)
         self.wire("primary-poses", "consensus", "alpha")
         self.wire("counter-poses", "consensus", "beta")
         self.step("shortlist", "filter", "Check agreement, geometry and contacts", 3.5, 1,
                   rules=[dict(field="primary_pose_consensus_pass", operator=">=", value=1),
-                         dict(field="primary_posebusters_pass", operator=">=", value=1),
-                         dict(field="primary_side_chain_hbond", operator=">=", value=1),
                          dict(field="counter_any_residue_hbond", operator="<=", value=0)],
                   ranking_metric="primary_consensus_engine_count", higher_is_better=True)
         self.wire("consensus", "shortlist")
@@ -315,7 +314,7 @@ def redocking(*, paired):
 def saved_screen_to_shortlist():
     draft = _Screen()
     draft.selection()
-    draft.compare(selected=True)
+    draft.compare(selected=True, reference_contact=panel.ANGLE)
     return draft.graph
 
 
