@@ -31,33 +31,40 @@ def render_assessment_settings(initial, *, key):
     return settings, error
 
 
-def _score_preview(profile, field, direction, threshold):
-    import csv
-    from itertools import islice
-    import numpy as np
-    from .docked_pose_shortlist import score
+def _score_preview(profile, field, direction, threshold, *, chart=True):
+    from .screening_workload import distribution
 
-    if profile["archival"]:
-        import pyarrow.parquet as pq
-
-        batch = next(pq.ParquetFile(profile["table"]).iter_batches(batch_size=2000, columns=["score"]), None)
-        values = batch.column(0).to_pylist() if batch else []
-    else:
-        with profile["table"].open(encoding="utf-8-sig", newline="") as stream:
-            delimiter = "\t" if "\t" in stream.readline() else ","
-            stream.seek(0)
-            values = [row.get(field) for row in islice(csv.DictReader(stream, delimiter=delimiter), 2000)]
-    scores = [value for raw in values if (value := score(raw)) is not None]
-    if not scores:
-        st.caption("No numeric scores in this preview.")
+    try:
+        summary = distribution(profile, field, direction, threshold)
+    except (OSError, ValueError, KeyError) as exc:
+        st.warning(f"Could not read the full score distribution. {exc}")
         return
-    counts, bounds = np.histogram(scores, bins=20)
-    st.bar_chart({"Score": bounds[:-1], "Compounds": counts}, x="Score", y="Compounds", height=160)
-    detail = f"First {len(scores):,} numeric scores in file order. The full run may differ."
-    if threshold is not None:
-        passed = sum((x <= threshold if direction == "lower" else x >= threshold) for x in scores)
-        detail += f" {passed:,} in this preview meet the cutoff. Only retained poses can continue."
+    if not summary.numeric:
+        st.caption("No numeric scores in this run.")
+        return
+    if chart:
+        st.bar_chart({"Score": list(summary.bins), "Scores": list(summary.counts)},
+                     x="Score", y="Scores", height=160)
+    if threshold is None:
+        detail = f"{summary.numeric:,} numeric scores. Set a cutoff to count passing scores."
+    else:
+        detail = f"{summary.passing:,} of {summary.numeric:,} scores pass"
+        if profile["archival"]:
+            detail += f" · {summary.with_pose:,} with pose references"
+        detail += ". Counts precede the pose limit and file checks."
+    if summary.invalid:
+        detail += f" {summary.invalid:,} invalid scores excluded."
     st.caption(detail)
+
+
+def _preset(mode, field, direction, key):
+    from .screening_workload import CUTOFF_PRESETS
+
+    if mode in CUTOFF_PRESETS and field == "vina_score" and direction == "lower":
+        label, value = CUTOFF_PRESETS[mode]
+        st.button(f"Use {label} ≤ {value:.3f}", key=key + "-preset", type="tertiary",
+                  help="Apply this optional screening cutoff. Check suitability for your library.",
+                  on_click=st.session_state.update, args=({key: value},))
 
 
 def _saved_input(values, user, project_id, key):
@@ -103,7 +110,7 @@ def _saved_input(values, user, project_id, key):
             _render_contact_rules(values, key)
 
 
-def render(values, *, owner_id, project_id, key, pharmacophore_query="", worker_local=False, screen_connected=False):
+def render(values, *, owner_id, project_id, key, pharmacophore_query="", worker_local=False, screen_connected=False, screen_mode=""):
     from . import screening_stages
     from mn_molecular_design_studio.auth import accessible_project_ids, development_user, list_users
     from mn_molecular_design_studio.docked_pose_shortlist import dataset_targets, source_info
@@ -147,7 +154,8 @@ def render(values, *, owner_id, project_id, key, pharmacophore_query="", worker_
             format_func=lambda value: "At or below" if value == "lower" else "At or above")
         values["connected_score_threshold"] = threshold.number_input(
             "Cutoff", value=values["connected_score_threshold"], placeholder="Set before running",
-            step=.1, key=key + "-screen-cutoff")
+            step=.001, format="%.3f", key=key + "-screen-cutoff")
+        _preset(screen_mode, values["connected_score_field"], values["connected_score_direction"], key + "-screen-cutoff")
         selected = []
     else:
         selected = st.multiselect("Completed docking runs", list(info), default=[ref for ref in old if ref in info],
@@ -168,10 +176,12 @@ def render(values, *, owner_id, project_id, key, pharmacophore_query="", worker_
                                          key=f"{key}-{reference}-direction")
         cutoff = threshold.number_input("Cutoff" + (f' ({profile["units"]})' if profile["units"] else ""),
                                         value=float(rule["threshold"]) if rule.get("threshold") is not None else None,
-                                        placeholder="Set before running", step=0.1, key=f"{key}-{reference}-cutoff")
+                                        placeholder="Set before running", step=.001, format="%.3f", key=f"{key}-{reference}-cutoff")
+        _preset(profile["mode"], score_field, comparison, f"{key}-{reference}-cutoff")
         picked.append({"source_job": reference, "field": score_field, "direction": comparison, "threshold": cutoff})
-        if st.checkbox("Preview score distribution", key=f"{key}-{reference}-preview"):
-            _score_preview(profile, score_field, comparison, cutoff)
+        chart = st.checkbox("Show full score distribution", key=f"{key}-{reference}-preview")
+        if cutoff is not None or chart:
+            _score_preview(profile, score_field, comparison, cutoff, chart=chart)
     values["docking_sources"] = picked
     library, targets = dataset_targets(user, project_id)
     digests = {info[reference]["receptor_sha256"] for reference in selected}

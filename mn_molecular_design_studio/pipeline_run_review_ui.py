@@ -250,7 +250,7 @@ def show_readiness(check, *, graph, prefix, open_editor):
             st.warning(str(warning))
 
 
-def _setup_inputs(prefix, graph, review, rows, open_editor):
+def _setup_inputs(prefix, graph, review, rows, open_editor, owner_id, project_id):
     """Offer the actual source editors, including inputs embedded in the first tool."""
     from .pipeline_graph import accepts_trajectory_batch, consumer_kinds
 
@@ -290,6 +290,13 @@ def _setup_inputs(prefix, graph, review, rows, open_editor):
                 detail = "Choose the matching ligand SDF from Datasets."
             elif data["kind"] == "md_source" and not data["params"].get("source_run_dir") and not accepts_trajectory_batch(graph, key):
                 detail = "Choose one production segment and its topology from My Results."
+            if data["kind"] == "docked_pose_source" and not step.get("issues"):
+                from .screening_workload import run_estimate
+
+                try:
+                    detail = run_estimate(graph, key, owner_id, project_id) or detail
+                except (OSError, ValueError, KeyError, PermissionError):
+                    detail = "Check access, scores, target and cutoff to estimate this selection."
             if not detail and selected:
                 detail = selected.summary
                 if selected.labels:
@@ -354,7 +361,7 @@ def show_review(prefix, project_id, graph, review, open_editor, *, reuse, owner_
 
     rows = execution_rows(review, read_path=dataset_structure_input.readable_input_path, names=graph_structure_names(graph, project_id))
     if setup:
-        _setup_inputs(prefix, graph, review, rows, open_editor)
+        _setup_inputs(prefix, graph, review, rows, open_editor, owner_id, project_id)
     if not rows:
         if setup:
             st.info("Open the canvas to finish connecting steps before estimating the work.")

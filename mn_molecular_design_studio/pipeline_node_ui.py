@@ -2062,7 +2062,9 @@ def render_node_form(node, graph, *, key, render_input, owner_id, project_id="",
             screen_connected = any(link["target"] == node["id"] and link.get("targetHandle") == "screen"
                                    for link in graph["edges"])
             values = render(values, owner_id=owner_id, project_id=project_id, key=key,
-                            pharmacophore_query=query, worker_local=worker_local, screen_connected=screen_connected)
+                            pharmacophore_query=query, worker_local=worker_local, screen_connected=screen_connected,
+                            screen_mode=next((n["data"]["params"].get("docking_mode", "") for n in graph["nodes"]
+                                              if n["data"]["kind"] == "active_docking"), ""))
         elif kind in {"pharmit_pose_match", "docked_pose_assess"}:
             from mn_molecular_design_studio.engine.workflow_engine.workflows.pharmit_pose import load_reference, stage_reference
 
